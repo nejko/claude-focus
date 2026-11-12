@@ -374,5 +374,63 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.app.bridge.went, [])  # z wakes it where it is
 
 
+class FakeFrame:
+    class origin:
+        x, y = 0, 0
+
+    class size:
+        width, height = 800, 600
+
+
+class FakeWindow:
+    def __init__(self, tab_ids):
+        self.tabs = [type("Tab", (), {"tab_id": t}) for t in tab_ids]
+
+    async def async_get_frame(self):
+        return FakeFrame
+
+    async def async_get_fullscreen(self):
+        return False
+
+
+class RestartTest(unittest.TestCase):
+    """A restart (claude-focus reboot, or a crash) brings an asleep session's
+    pane back as a shell, with the session still asleep in it."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        names = {"DIR": d, "STATE": os.path.join(d, "state.json"), "LOCK": os.path.join(d, ".lock"),
+                 "LOG": os.path.join(d, "focus.log"), "PRIORITIES": os.path.join(d, "p.md")}
+        for name, value in names.items():
+            p = mock.patch.object(store, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_layout_keeps_an_asleep_session_in_its_pane(self):
+        from claude_focus import restore
+        rec = {"sessionId": "s1", "name": "linkcheck", "cwd": "/x", "pid": None, "stamp": STAMP, "pane": "p2",
+               "flags": ["--dangerously-skip-permissions"], "model": "claude-opus-5-5", "effort": "xhigh"}
+        state = {"asleep": {"s1": rec}, "pending": {"s1": {"pid": None, "until": NOW, "note": "the reply"}}}
+        bridge = mock.Mock()
+        bridge.known_panes = lambda: [("p2", "ttys002", "t1")]
+        bridge.app.terminal_windows = [FakeWindow(["t1"])]
+        with mock.patch.object(restore, "focus_pane", return_value=None):
+            snap = asyncio.run(restore.take(bridge, [], state, with_status=True))
+        (pane,) = snap["windows"][0]["panes"]
+        self.assertEqual((pane["sessionId"], pane["asleep"], pane["status"], pane["pending"]["note"]),
+                         ("s1", True, "asleep", "the reply"))
+        self.assertEqual(pane["flags"], ["--dangerously-skip-permissions", "--model", "claude-opus-5-5",
+                                         "--effort", "xhigh"])
+        # After the restart: the new pane is kept for it, and its wait is there.
+        store.update_state(lambda st: st.clear())
+        restore._keep_asleep(pane, "p9")
+        st = store.load_state()
+        self.assertEqual((st["asleep"]["s1"]["pane"], st["asleep"]["s1"]["stamp"]), ("p9", STAMP))
+        self.assertIsNone(st["pending"]["s1"]["pid"])
+        self.assertEqual(sleep.resume_line(st["asleep"]["s1"]),
+                         "cd /x && claude --dangerously-skip-permissions --model claude-opus-5-5 --effort xhigh "
+                         "--resume s1")
+
+
 if __name__ == "__main__":
     unittest.main()

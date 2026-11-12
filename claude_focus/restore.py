@@ -14,6 +14,7 @@ import time
 
 from . import pending as pend
 from . import sessions as sessions_mod
+from . import sleep
 from . import store
 
 HISTORY = os.path.join(store.DIR, "layouts.jsonl")
@@ -115,9 +116,15 @@ async def take(bridge, sessions, state, with_status=False):
     """The current layout: every iTerm window that shows a Claude session or
     the focus screen, in window order. The bridge's pane map must be fresh.
     with_status (a save for a restart) adds each session's status and tty."""
-    live = [s for s in sessions if s.get("kind", "interactive") == "interactive"]
+    live = [s for s in sessions if s.get("kind", "interactive") == "interactive" and s.get("pid")]
+    sleep.keep_names(state, live)  # the name a woken session had, not its new suffix
     info = _proc_info([s["pid"] for s in live])
     by_tty = {info[s["pid"]][0]: s for s in live if info[s["pid"]][0] not in ("", "??")}
+    # An asleep session (sleep.py) has no process: its pane, kept at a shell,
+    # comes back as a shell with the session still asleep in it (run).
+    running = {s["sessionId"] for s in live}
+    asleep = {rec["pane"]: (sid, rec) for sid, rec in (state.get("asleep") or {}).items()
+              if rec.get("pane") and sid not in running}
     focus = focus_pane()
     by_tab = {}
     for sid, tty, tab_id in bridge.known_panes():
@@ -136,6 +143,15 @@ async def take(bridge, sessions, state, with_status=False):
                             "pending": {k: p.get(k) for k in PENDING_KEYS} if mine else None}
                     if with_status:
                         pane.update(status=s["status"], tty=tty)
+                    panes.append(pane)
+                elif sid in asleep:
+                    sess_id, rec = asleep[sid]
+                    p = state.get("pending", {}).get(sess_id)
+                    pane = {"kind": "claude", "asleep": True, "sessionId": sess_id, "name": rec.get("name"),
+                            "cwd": rec.get("cwd"), "flags": sleep.resume_flags(rec), "stamp": rec.get("stamp"),
+                            "pending": {k: p.get(k) for k in PENDING_KEYS} if p else None}
+                    if with_status:
+                        pane.update(status="asleep", tty=tty)
                     panes.append(pane)
                 elif sid == focus:
                     panes.append({"kind": "focus", "cwd": os.path.expanduser("~")})
@@ -399,6 +415,10 @@ async def run(conn, windows, say):
             tab = (win.current_tab or win.tabs[0]) if n == 0 else await with_session_profile(win.async_create_tab)
             session = tab.current_session or tab.sessions[0]
             await _wait_for_shell(session)
+            if p.get("asleep"):
+                _keep_asleep(p, session.session_id)
+                note(f"opened {label(p)}, asleep: it resumes when needed")
+                continue
             await session.async_send_text(shell_line(p) + "\r")
             note(f"opened {label(p)}")
             if p.get("pending"):
@@ -409,6 +429,25 @@ async def run(conn, windows, say):
     if waits:
         await _rearm(waits, note)
     note("done")
+
+
+def _keep_asleep(p, pane):
+    """An asleep session's pane is open again, at a shell: the session stays
+    asleep there (state "asleep", sleep.py), with the flags it had. Its wait
+    and question are in state.json under its id, with no pid: they need no
+    setting again."""
+    rec = {"sessionId": p["sessionId"], "name": p.get("name"), "cwd": p.get("cwd"), "pid": None,
+           "stamp": p.get("stamp"), "pane": pane, "flags": p.get("flags") or [], "model": None,
+           "effort": None, "at": int(time.time() * 1000)}
+
+    def fn(st):
+        st.setdefault("asleep", {})[p["sessionId"]] = dict((st.get("asleep") or {}).get(p["sessionId"]) or {}, **rec)
+        if p.get("pending") and p["sessionId"] not in st.setdefault("pending", {}):
+            w = p["pending"]  # forgotten meanwhile (the record of a crash): set it again
+            st["pending"][p["sessionId"]] = dict({k: w.get(k) for k in PENDING_KEYS}, pid=None, cwd=p.get("cwd"),
+                                                 name=p.get("name"), set_at=int(time.time() * 1000),
+                                                 armed_stamp=p.get("stamp"), last_check=None)
+    store.update_state(fn)
 
 
 async def _place(iterm2, win, w):
@@ -459,6 +498,7 @@ def describe_save(snap, sessions):
     out = [f"Layout to save: {len(snap['windows'])} windows ({full} full screen), "
            f"{len(claude)} Claude sessions."]
     after = {"busy": "WORKING: is stopped now, continues by itself after the restart",
+             "asleep": "asleep: its pane comes back, and it resumes when you need it",
              "shell": "background shells: they end, the session continues after the restart",
              "waiting": "asks you something: asks again after the restart"}
     for p in panes:

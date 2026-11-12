@@ -91,6 +91,16 @@ def resume_line(rec, message=None):
     its command (restore.keep_flags) and the model and effort of its last
     turn, which /model and /effort may have changed since it started.
     Another model would read nothing from the prompt cache."""
+    cmd = " ".join(["claude", *map(shlex.quote, resume_flags(rec)), "--resume", rec["sessionId"]])
+    if message:  # `claude --resume <id> "<prompt>"` sends it as the first message
+        cmd += " " + shlex.quote(" ".join(message.split()))
+    where = f"cd {shlex.quote(rec['cwd'])} && " if rec.get("cwd") else ""
+    return where + cmd
+
+
+def resume_flags(rec):
+    """The flags of the command (restore.keep_flags) with the model and effort
+    of the last turn in place of the command's own."""
     flags = list(rec.get("flags") or [])
     for flag, value in (("--model", rec.get("model")), ("--effort", rec.get("effort"))):
         if not value:
@@ -102,11 +112,7 @@ def resume_line(rec, message=None):
             flags[i:i + 2] = [flag, value + (suffix if suffix not in value else "")]
         else:
             flags += [flag, value]
-    cmd = " ".join(["claude", *map(shlex.quote, flags), "--resume", rec["sessionId"]])
-    if message:  # `claude --resume <id> "<prompt>"` sends it as the first message
-        cmd += " " + shlex.quote(" ".join(message.split()))
-    where = f"cd {shlex.quote(rec['cwd'])} && " if rec.get("cwd") else ""
-    return where + cmd
+    return flags
 
 
 def last_turn(cwd, session_id):
