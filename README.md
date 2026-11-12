@@ -293,6 +293,8 @@ screen has the keys, its title bar is green (in a theme, the theme's color).
 | p | Set a manual priority (0 = back to automatic) |
 | d | Done: nothing is needed now; the session comes back when it changes. On a to-do: your part is done |
 | x | Close the selected session: after y (none with `"confirm_close": false`), claude-focus types `/exit` into its empty prompt. Only for a session whose turn has ended (not one that works, asks a question or waits for its background shells). Its conversation stays: a free terminal finds it again (see "Past sessions") |
+| z | Sleep: end the selected session now and keep its place (see "Sleeping sessions"); on an asleep session: resume it in its pane |
+| Z | Keep the selected session awake (again: it may fall asleep) |
 | r | Score the selected session again |
 | R | iTerm2: restore the windows of the last iTerm2 run (shown only when some are closed) |
 | t, T | Show the next theme, or the one before; Enter keeps it, Esc goes back (see "Themes") |
@@ -466,6 +468,53 @@ A session that sits in an open dialog shows `◆ dialog open` and how long,
 in NEED YOU. `ask_nudge` never reminds a session that has a question queued.
 The rule that setup adds to `~/.claude/CLAUDE.md` says when to use which,
 and setup now replaces an older version of that rule with the current one.
+
+## Sleeping sessions
+
+Every Claude Code session is a process that holds its memory while it only
+waits: 23 sessions used 9.4 GB on a 32 GB Mac, with their MCP servers
+(2026-11-12). With `"sleep_after_min": 10` (`i`, or `config.json`; off by
+default), the engine ends a session that has been under PENDING or FREE for
+10 minutes with `/exit`, and resumes it when it is needed:
+
+- when its wait wakes it: `cd <folder> && claude <flags> --resume <id>
+  "<wake-up message>"` in the same pane, so the wake-up is its first prompt;
+- when you press Enter on its row (a queued question or a late wake-up is
+  then its first prompt), or `z` (it wakes where it is, without taking you
+  there);
+- when you go to its pane yourself (a click on its tab): it resumes there.
+
+Its row stays where it was, marked `☾ asleep`, with its score, wait and
+question; claude-focus keeps them under the session's id. Its pane stays
+too, at a shell: it is kept for the session, so it is not a free terminal.
+If you close that pane, a session that waits for something wakes in a new
+window; one that waits for nothing leaves the list (its conversation stays
+in "Past sessions"). `x` on an asleep session removes it from the list.
+
+A resume costs no more tokens than staying open: the prompt cache is on
+Anthropic's servers, not in the process. In 10 of 11 resumes within the
+cache's hour, a session read 92 to 100 % of its context from the cache (the
+live test: 54,674 tokens read, 679 written). Only another model reads
+nothing, so the resume keeps the model and effort of the session's last
+turn (`--model`, `--effort`) and the flags of its command
+(`--dangerously-skip-permissions`, `--permission-mode`, `--add-dir`).
+
+What a `/exit` would lose keeps a session awake:
+
+- background shells, Monitor and background agents (Claude Code's status is
+  then `shell`, not `idle`);
+- a cron job (CronCreate: only in the session's memory) or a `/loop`
+  wake-up (ScheduleWakeup), read from its transcript;
+- a conversation with another session in the last 24 hours (its messages
+  would find no process);
+- a draft in its prompt, an open question, your keys in its pane, a wait
+  that wakes it within 5 minutes, two processes of one conversation.
+
+`Z` keeps the selected session awake until you press `Z` again. The first
+prompt after a wake-up tells the session that its process was ended and
+resumed, so it knows that browser tab ids and MCP connections are new. A
+session that Claude Code named after its folder (`bgtest-89`) gets a new
+suffix in each process; claude-focus keeps the name it had.
 
 ## CLAUDE.md changes
 
@@ -746,6 +795,9 @@ focus screen opens again.
 | `project_roots` | `~/Projects`, `~/code`, `~/src`, ... | Folders whose subfolders the folder list offers too |
 | `wake_check_output` | `false` | Put a check's output into the wake-up message |
 | `claude_md_notice` | `true` | Tell a running session, with its next prompt, that `~/.claude/CLAUDE.md` changed |
+| `sleep_after_min` | `0` | End a PENDING or FREE session that has been idle this many minutes, and resume it when needed (`0` = off; see "Sleeping sessions") |
+| `sleep_sections` | `["pending", "free"]` | The sections whose sessions may fall asleep |
+| `sleep_wake_on_visit` | `true` | Going to an asleep session's pane resumes it there |
 | `hotkeys`, `hotkey_go`, `hotkey_focus_window` | `false`, ⌃⌥N, ⌃⌥F | iTerm2's global hotkeys (only a focus screen registers them) |
 | `free_profile`, `session_profile` | `"Available"`, `"Default"` | iTerm2: the profiles of free terminals and of sessions |
 | `auto_profiles` | `false` | iTerm2: switch those profiles by itself (setup turns it on if you want free terminals) |
@@ -759,7 +811,8 @@ All under `~/.claude-focus/` (mode 700):
 
 - `priorities.md`: your rules for the scorer, in plain words. Edit it freely.
 - `config.json`: your settings.
-- `state.json`: scores, snoozes, manual priorities, pending waits.
+- `state.json`: scores, snoozes, manual priorities, pending waits, asleep
+  sessions (their folder, pane, flags, model and effort).
 - `focus.log`: scores, wake-ups, profile switches, errors.
 - `costs.jsonl`: one line per scorer call.
 - `layouts.jsonl` (iTerm2): layout snapshots for a restore (3 days, and
@@ -790,7 +843,9 @@ The jev keys live in `~/.config/claude-focus/credentials` (see "Scoring").
   empty prompt), the reminder to ask with AskUserQuestion (`ask_nudge`, off
   by default; only into an empty prompt), the command of a new or resumed session that you start
   from the folder list, and in iTerm2 the restore commands, Esc on `reboot` and the
-  profile escape sequence. In herdr it also sets the sidebar tokens, which
+  profile escape sequence; for a sleeping session, `/exit` into its empty
+  prompt and the `claude --resume` command into the shell of the pane kept
+  for it. In herdr it also sets the sidebar tokens, which
   stay inside herdr.
 - The background service runs your check commands with your shell and your
   PATH.

@@ -17,6 +17,7 @@ from . import costs, folders, look
 from . import pending as pend
 from . import queue as q
 from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, terminal, themes, update, watch
+from . import sleep as sleeping
 from .look import B, R, bg, fg, fit, mix, width
 from .screen import EMPTY
 from .terminal import SHELLS
@@ -73,6 +74,8 @@ SETTINGS = [
     ("check_updates", bool, "look on PyPI once a day for a new version"),
     ("claude_md_notice", bool, "tell a session when ~/.claude/CLAUDE.md changed"),
     ("wake_check_output", bool, "put a check's output into its wake-up message"),
+    ("sleep_after_min", [0, 10, 30, 60], "end a PENDING or FREE session after this many idle minutes to free "
+                                         "memory, and resume it when it is needed (0 = off)"),
     ("new_session_command", str, "what a new session from a free terminal runs"),
     ("theme", "themes", "the look of this screen (t and T try them)"),
 ]
@@ -200,7 +203,9 @@ class App:
         self.passive = passive
         self.cfg = store.load_config()
         self.bridge = bridge
-        self.sessions = []
+        self.sessions = []        # the live sessions, then a row for each asleep one (sleep.rows)
+        self.live = []            # the live sessions only (sessions.list_sessions)
+        self.awake_why = {}       # session id -> (status stamp, Unix s, why it stays awake) from its transcript
         self.view = None
         self.scoring = set()      # state keys being scored now
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
@@ -260,10 +265,14 @@ class App:
         self._reload_config()
         rows = await asyncio.get_event_loop().run_in_executor(None, sessions_mod.list_sessions)
         if rows is not None:
+            sleeping.keep_names(store.load_state(), rows)
             if self.engine:
-                log_status_changes(self.sessions, rows)
-            self.sessions = rows
+                log_status_changes(self.live, rows)
+            self.live = rows
         await self.bridge.refresh()
+        if self.engine:
+            await self._sleep_bookkeeping(store.load_state())
+        self.sessions = self.live + sleeping.rows(store.load_state(), self.live)
         if not self.headless and not self.passive:
             self.terminals = await self._free_terminals()
             self.appearance = await self.bridge.theme()
@@ -286,6 +295,7 @@ class App:
                 except Exception as ex:  # never let it break the waker
                     store.log(f"profile switch error: {ex!r}")
             self._follow_parked()
+            await self._wake_on_visit()
             await self.pending_tick(store.load_state())
         state = store.load_state()
         self.restore_handled = state.get("restore_handled")
@@ -303,6 +313,7 @@ class App:
         self.view = q.classify(self.sessions, state, dt.datetime.now(), self.cfg)
         self.view["terminals"] = self.terminals
         if self.engine:
+            await self._sleep_tick(state)
             self._schedule_scores(state)
             await self._index_tick()
             self._write_status()
@@ -337,7 +348,7 @@ class App:
             return
         self.snap_at = time.time()
         try:
-            snap = await restore.take(self.bridge, self.sessions, state)
+            snap = await restore.take(self.bridge, self.live, state)
             self.snap_sig = restore.record(snap, self.run_id, self.snap_sig)
         except Exception as ex:  # never let the snapshot break the poll
             store.log(f"snapshot error: {ex!r}")
@@ -419,7 +430,7 @@ class App:
             return
         store.update_state(lambda st: st.__setitem__("rescore", []))
         for s in self.sessions:
-            if s["key"] in keys and s["key"] not in self.scoring:
+            if s["key"] in keys and s["key"] not in self.scoring and not s.get("asleep"):
                 self.scoring.add(s["key"])
                 asyncio.ensure_future(self._score(s))
 
@@ -447,6 +458,8 @@ class App:
             # for something (queue.shell_asks_user).
             if (q.working(s) and s["status"] != "shell") or key in self.scoring or q.hidden_by_wait(state, s):
                 continue
+            if s.get("asleep"):
+                continue  # no screen to read; its score stays until it wakes
             if self._user_in(s):
                 continue  # the user is in this session now; score it when they leave
             if time.time() - self.score_failed.get(key, 0) < SCORE_RETRY_S:
@@ -527,7 +540,15 @@ class App:
         return pane is not None and pane == self.bridge.user_pane()
 
     def pane_of(self, s):
+        """The pane of a running session. None for an asleep one: its pane runs
+        a shell, and nothing may type a prompt into it (sleeping_pane)."""
+        if s.get("asleep"):
+            return None
         return self.bridge.pane_of(s)
+
+    @staticmethod
+    def sleeping_pane(s):
+        return (s.get("asleep") or {}).get("pane")
 
     async def _free_terminals(self):
         """The free panes, ready for a new session. In iTerm2, the ones the
@@ -536,7 +557,7 @@ class App:
         it (_recolor_panes); oldest pane (lowest tty) first. In herdr, every
         pane at a bare shell, in herdr's order. A pane with a running Claude
         session is not free, and neither is this window."""
-        taken = {self.pane_of(s) for s in self.sessions} - {None}
+        taken = ({self.pane_of(s) for s in self.sessions} | sleeping.reserved_panes(store.load_state())) - {None}
         own = self.bridge.own_pane()
         out = []
         for sid, where, profile, path, job in await self.bridge.pane_info():
@@ -554,7 +575,7 @@ class App:
         out = {}
         for sec, _ in SECTIONS:
             for i in (self.view or {}).get(sec) or []:
-                pane = self.pane_of(i["s"]) if sec != "terminals" else None
+                pane = (self.pane_of(i["s"]) or self.sleeping_pane(i["s"])) if sec != "terminals" else None
                 if not pane:
                     continue
                 ask = {"need": (i.get("fresh") or {}).get("ask"), "todo": i.get("needs"),
@@ -573,6 +594,7 @@ class App:
           after ENDED_GRACE s it is forgotten. A session file that is
           unreadable for a moment does not count: the pane still runs claude."""
         free, back = self.cfg["free_profile"], self.cfg["session_profile"]
+        reserved = sleeping.reserved_panes(store.load_state())
         by_pane = {}
         for s in self.sessions:
             if self.pane_of(s):
@@ -586,6 +608,9 @@ class App:
                 self.claude_panes[sid] = (s.get("name") or s["sessionId"][:8], now)
                 if profile == free and await self.bridge.set_profile(sid, back):
                     store.log(f"pane {tty}: {s.get('name')} runs in a free terminal, profile {back}")
+                continue
+            if sid in reserved:
+                self.claude_panes.pop(sid, None)  # kept for an asleep session: not free
                 continue
             if sid not in self.claude_panes:
                 continue
@@ -737,7 +762,10 @@ class App:
         If that is not safe, put it into the user's queue instead."""
         msg = pend.wake_message(p, reason, output)
         pane = self.pane_of(s)
-        if not pane and (s.get("jobId") or s.get("kind") == "bg") and s["status"] in q.AT_PROMPT:
+        if s.get("asleep"):
+            msg += sleeping.ASLEEP_NOTE
+            ok, why = await self.wake_asleep(s, msg)
+        elif not pane and (s.get("jobId") or s.get("kind") == "bg") and s["status"] in q.AT_PROMPT:
             ok, why = await self._wake_background(s, msg)
         elif not pane:
             ok, why = False, f"no {self.bridge.label} pane"
@@ -781,6 +809,258 @@ class App:
             return False, "the new window took no text"
         store.log(f"wake {s.get('name')}: a background session, resumed in a new window")
         return True, ""
+
+    # ---- sleeping sessions (sleep.py) -------------------------------------
+
+    async def _sleep_tick(self, state):
+        """The engine ends a session that has waited (PENDING) or needed nothing
+        (FREE) for config "sleep_after_min" minutes, when nothing of its
+        process would be lost (sleep.why_awake, sleep.keeps_awake)."""
+        if not self.cfg.get("sleep_after_min"):
+            return
+        now_ms = time.time() * 1000
+        loop = asyncio.get_event_loop()
+        for sec in self.cfg.get("sleep_sections") or sleeping.SECTIONS:
+            for item in list((self.view or {}).get(sec) or []):
+                s = item["s"]
+                pane = self.pane_of(s)
+                if sleeping.why_awake(s, item, state, self.cfg, now_ms, user_in=self._user_in(s),
+                                      has_pane=bool(pane)):
+                    continue
+                sid = s["sessionId"]
+                known = self.awake_why.get(sid)
+                if known and known[0] == s["statusSince"] and time.time() - known[1] < sleeping.AWAKE_RECHECK_S:
+                    why = known[2]
+                else:
+                    why = await loop.run_in_executor(None, sleeping.keeps_awake, s["cwd"], sid,
+                                                     s.get("startedAt"), now_ms)
+                    if why and (not known or known[2] != why):
+                        store.log(f"sleep {s.get('name')}: stays awake, {why}")
+                    self.awake_why[sid] = (s["statusSince"], time.time(), why)
+                if why:
+                    continue
+                ok, why = await self.sleep_session(s, f"{sec}, idle {self.cfg['sleep_after_min']} min")
+                if not ok:  # a draft in its prompt, or it moved on: try again later
+                    self.awake_why[sid] = (s["statusSince"], time.time(), why)
+                    store.log(f"sleep {s.get('name')}: not now, {why}")
+
+    async def sleep_session(self, s, reason):
+        """End a session with /exit and keep what resumes it (sleep.record):
+        its pane stays for it, its wait and question stay with its id."""
+        pane, sid = self.pane_of(s), s["sessionId"]
+        if not pane:
+            return False, f"no {self.bridge.label} pane"
+        if sessions_mod.status_of(s["pid"], sid) != ("idle", s["statusSince"]):
+            return False, "it moved on"
+        tty, args = restore._proc_info([s["pid"]]).get(s["pid"], ("", ""))
+        if not args:
+            return False, "its command line is unknown"
+        turn = await asyncio.get_event_loop().run_in_executor(None, sleeping.last_turn, s["cwd"], sid)
+        rec = sleeping.record(s, pane, tty, restore.keep_flags(args), turn, time.time() * 1000)
+
+        def put(st):
+            st.setdefault("asleep", {})[sid] = rec
+            for kind in ("pending", "asks"):  # pid None: they outlive the process
+                if sid in (st.get(kind) or {}):
+                    st[kind][sid]["pid"] = None
+        store.update_state(put)  # first, so the pane is never shown as free
+        ok, why = await self.bridge.send_prompt(pane, "/exit")
+        if not ok:
+            store.update_state(lambda st: (st.get("asleep") or {}).pop(sid, None))
+            return False, why
+        store.log(f"asleep {s.get('name')}: /exit ({reason}); it resumes with: {sleeping.resume_line(rec)}")
+        return True, ""
+
+    async def _sleep_bookkeeping(self, state):
+        """Forget an asleep record when its session runs again (woken here or
+        resumed by the user), when /exit did not end it, or when the user
+        closed its pane and nothing waits for it; and end a resume that never
+        started."""
+        recs = state.get("asleep") or {}
+        if not recs:
+            return
+        now_ms = time.time() * 1000
+        procs = {}
+        for r in self.live:
+            procs.setdefault(r["sessionId"], []).append(r)
+        panes, drop, stuck = None, {}, []
+        for sid, rec in recs.items():
+            running = procs.get(sid, [])
+            if any(r["pid"] != rec.get("pid") for r in running):
+                drop[sid] = "it runs again"
+            elif running:
+                if now_ms - rec.get("at", now_ms) > sleeping.EXIT_GRACE_MS:
+                    drop[sid] = "it did not end after /exit"
+            elif rec.get("waking"):
+                if now_ms - rec["waking"] > sleeping.WAKE_TIMEOUT_MS:
+                    stuck.append(sid)
+            elif rec.get("pane"):
+                if panes is None:
+                    panes = {p[0] for p in await self.bridge.pane_info()}
+                if rec["pane"] not in panes and sid not in (state.get("pending") or {}) \
+                        and sid not in (state.get("asks") or {}):
+                    drop[sid] = "its pane was closed"
+        if not drop and not stuck:
+            return
+
+        renamed = {sid: recs[sid]["name"] for sid, why in drop.items() if why == "it runs again"
+                   and recs[sid].get("name") and any(r.get("nameSource") == "derived" for r in procs.get(sid, []))}
+
+        def fn(st):
+            for sid in drop:
+                (st.get("asleep") or {}).pop(sid, None)
+            names = st.setdefault("names", {})
+            names.update(renamed)
+            for sid in [k for k in names if k not in procs and k not in (st.get("asleep") or {})]:
+                del names[sid]  # it ended, or another process name took over: forget it
+            for sid in stuck:
+                rec = (st.get("asleep") or {}).get(sid)
+                if rec:
+                    rec.pop("waking", None)
+        store.update_state(fn)
+        for sid, why in drop.items():
+            store.log(f"asleep {recs[sid].get('name')}: forgotten, {why}")
+            if why == "it runs again":
+                await self._free_pane_of(recs[sid])
+        for sid in stuck:
+            store.log(f"wake {recs[sid].get('name')}: its resume did not start in "
+                      f"{sleeping.WAKE_TIMEOUT_MS // 1000} s")
+            self.flash(f"{recs[sid].get('name')} did not start again: look at its pane.", 12)
+
+    async def _free_pane_of(self, rec):
+        """A session that was asleep runs again, maybe in another pane: its
+        old pane, back at a shell, is a free terminal again (iTerm2: green)."""
+        pane = rec.get("pane")
+        if not pane or not self.bridge.profiles or not self.cfg["auto_profiles"]:
+            return
+        if any(self.pane_of(s) == pane for s in self.live):
+            return  # it woke in its own pane
+        for sid, _, profile, _, job in await self.bridge.pane_info():
+            if sid == pane and (job or "").lstrip("-") in SHELLS and profile != self.cfg["free_profile"]:
+                await self.bridge.set_profile(sid, self.cfg["free_profile"])
+
+    async def wake_asleep(self, s, message=None, go=False):
+        """Resume an asleep session: in its pane while that is at a shell, else
+        in a new window (a new herdr tab). The message, if any, is its first
+        prompt. Returns (ok, why)."""
+        rec, sid = s["asleep"], s["sessionId"]
+        now_ms = time.time() * 1000
+        if rec.get("waking") and now_ms - rec["waking"] < sleeping.WAKE_TIMEOUT_MS:
+            if go and rec.get("pane"):
+                await self.bridge.go(rec["pane"], zoom=self.cfg["zoom"])
+            return True, ""  # on its way already
+        pane = rec.get("pane")
+        jobs = {p[0]: p[4] for p in await self.bridge.pane_info()}
+        if pane not in jobs or (jobs[pane] or "").lstrip("-") not in SHELLS:
+            if not hasattr(self.bridge, "new_terminal"):
+                return False, f"its {self.bridge.label} pane is gone"
+            pane = await self.bridge.new_terminal()
+            if not pane:
+                return False, f"{self.bridge.label} opened no window for it"
+        # Ctrl-U first: anything typed at that shell prompt goes away.
+        if not await self.bridge.send_text(pane, "\x15" + sleeping.resume_line(rec, message) + "\r"):
+            return False, "its pane took no text"
+
+        def fn(st):
+            r = (st.get("asleep") or {}).get(sid)
+            if r:
+                r.update(waking=int(now_ms), pane=pane)
+        store.update_state(fn)
+        store.log(f"wake {s.get('name')}: resumed" + (" with a message" if message else "")
+                  + ("" if pane == rec.get("pane") else " in a new window"))
+        if go:
+            self.sel = None
+            await self.bridge.go(pane, zoom=self.cfg["zoom"])
+        self.wake.set()
+        return True, ""
+
+    async def wake_selected(self, sec, item):
+        """Enter on an asleep session: resume it and go there. A queued question
+        or an undelivered wake-up becomes its first prompt."""
+        s, message, after = item["s"], None, None
+        if sec == "todo" and item.get("ask_q"):
+            message = asks.here_message(item["ask_q"])
+            after = lambda: asks.clear(s["sessionId"])  # noqa: E731
+        elif item.get("woke"):
+            message = pend.late_wake_message(item["woke"])
+            if sleeping.ASLEEP_NOTE not in message:
+                message += sleeping.ASLEEP_NOTE
+            key = s["key"]
+
+            def after():
+                def fn(st):
+                    rec = st["sessions"].get(key, {}).get("woke")
+                    if rec:
+                        rec.update(delivered=True, delivered_at=int(time.time() * 1000))
+                store.update_state(fn)
+        self.flash(f"Waking {s.get('name')}…", 8)
+        ok, why = await self.wake_asleep(s, message, go=True)
+        if not ok:
+            self.flash(f"{s.get('name')}: not woken, {why}.", 10)
+        elif after:
+            after()
+
+    async def _wake_on_visit(self):
+        """The user went to the pane of an asleep session (a click on its tab):
+        resume it there, so the pane is the session again."""
+        if not self.cfg.get("sleep_wake_on_visit", True):
+            return
+        here = self.bridge.user_pane()
+        if not here:
+            return
+        for s in self.sessions:
+            rec = s.get("asleep")
+            if rec and rec.get("pane") == here and not rec.get("waking"):
+                ok, why = await self.wake_asleep(s)
+                store.log(f"wake {s.get('name')}: {store.user()} went to its pane"
+                          + ("" if ok else f", not resumed ({why})"))
+
+    def forget_asleep(self, s, why):
+        """x on an asleep session: it leaves the list with its wait and its
+        question; its pane is a free terminal again."""
+        sid = s["sessionId"]
+
+        def fn(st):
+            for kind in ("asleep", "pending", "asks"):
+                (st.get(kind) or {}).pop(sid, None)
+        store.update_state(fn)
+        store.log(f"asleep {s.get('name')}: {why}")
+        rec = s["asleep"]
+        if rec.get("pane") and self.bridge.profiles and self.cfg["auto_profiles"]:
+            asyncio.ensure_future(self.bridge.set_profile(rec["pane"], self.cfg["free_profile"]))
+
+    async def sleep_or_wake(self, item):
+        """z: an asleep session wakes (in its pane, without going there); any
+        other one falls asleep now, if nothing of its process would be lost."""
+        s = item["s"]
+        if s.get("asleep"):
+            ok, why = await self.wake_asleep(s)
+            self.flash(f"Waking {s.get('name')} in its pane." if ok else f"{s.get('name')}: not woken, {why}.")
+            return
+        cfg = dict(self.cfg, sleep_after_min=0)  # z does not wait for the idle time
+        pane = self.pane_of(s)
+        why = sleeping.why_awake(s, item, store.load_state(), cfg, time.time() * 1000, has_pane=bool(pane))
+        if why == "you keep it awake (Z)":
+            why = None  # z is the user's own choice
+        if not why:
+            why = await asyncio.get_event_loop().run_in_executor(
+                None, sleeping.keeps_awake, s["cwd"], s["sessionId"], s.get("startedAt"))
+        if not why:
+            ok, why = await self.sleep_session(s, "z")
+            if ok:
+                self.flash(f"{s.get('name')} is asleep: Enter or its pane wakes it.")
+                return
+        self.flash(f"{s.get('name')} stays awake: {why}.", 8)
+
+    def keep_awake(self, item):
+        """Z: this session never falls asleep by itself (again: it may)."""
+        s = item["s"]
+        on = not item["e"].get("keep_awake")
+        store.update_state(lambda st: st["sessions"].setdefault(s["key"], {}).__setitem__("keep_awake", on))
+        text = (f"{s.get('name')} stays awake until Z again." if on
+                else f"{s.get('name')} may fall asleep again when it waits.")
+        self.flash(text)
+        store.log("key: " + text)
 
     async def retry_wakeups(self, state):
         """Type a wake-up that could not be typed (a draft, an open question,
@@ -852,6 +1132,9 @@ class App:
             await self.pick_folder(item)
             return
         s = item["s"]
+        if s.get("asleep"):
+            await self.wake_selected(sec, item)
+            return
         pane = self.pane_of(s)
         if sec == "todo" and item.get("ask_q") and pane:
             await self.deliver_ask(s, pane, item["ask_q"])
@@ -1026,6 +1309,12 @@ class App:
         (`cd <folder> && claude --resume <id>`). One that runs now is not
         started twice: Enter goes to its pane."""
         running = next((s for s in self.sessions if s["sessionId"] == hit["session"]), None)
+        if running and running.get("asleep"):
+            self.mode = "main"
+            ok, why = await self.wake_asleep(running, go=True)
+            if not ok:
+                self.flash(f"{running.get('name')}: not woken, {why}.")
+            return
         if running:
             pane = self.pane_of(running)
             if pane and await self.bridge.go(pane, zoom=self.cfg["zoom"]):
@@ -1147,6 +1436,11 @@ class App:
         """x: end the selected session (close_session), after y when config
         "confirm_close" is on (the default)."""
         s = item["s"]
+        if s.get("asleep"):
+            self.forget_asleep(s, "closed with x")
+            self.flash(f"Closed {s.get('name')}: it was asleep, so it only leaves the list. Its conversation "
+                       "stays: a free terminal finds it again.", 10)
+            return
         why = ("it is working; close it when its turn has ended" if s["status"] == "busy" else
                "it asks you a question; answer it first" if s["status"] == "waiting" else
                "its background shells still run" if s["status"] == "shell" else
@@ -1269,6 +1563,10 @@ class App:
                 self.flash("A free terminal: Enter starts a new session in it.")
             elif key == "x" and item:
                 await self.ask_close(item)
+            elif key == "z" and item:
+                await self.sleep_or_wake(item)
+            elif key == "Z" and item:
+                self.keep_awake(item)
             elif key == "s" and item:
                 if sec == "working":
                     self.flash("It is working now; nothing to snooze.")
@@ -1499,9 +1797,13 @@ class App:
             tags.append(f"{alert}{B}DUPLICATE ×{s['dup']}{R}")
         if item["e"].get("skips"):
             tags.append(f"{alert}snoozed {item['e']['skips']}×{R}")
-        if not self.pane_of(s):
+        if s.get("asleep"):
+            tags.append(f"{dim}☾ waking{R}" if s["asleep"].get("waking") else f"{dim}☾ asleep{R}")
+        elif not self.pane_of(s):
             tags.append(f"{dim}background session{R}" if s.get("jobId") or s.get("id")
                         else f"{alert}no pane{R}")
+        if item["e"].get("keep_awake"):
+            tags.append(f"{dim}☀ kept awake{R}")
         return lead, age, kind, tags, text
 
     def row(self, sec, item, w, selected=False):
@@ -1878,8 +2180,8 @@ class App:
                                      self._key("↑↓", "select"), self._key("tab", "just go to the terminal"),
                                      self._key("esc", "cancel")])
         keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("n", "new session"), ("s", "snooze"),
-                ("u", "unwait"), ("p", "priority"), ("d", "done"), ("x", "close"), ("r", "rescore"),
-                ("t", "theme"), ("i", "settings"), ("q", "quit")]
+                ("u", "unwait"), ("p", "priority"), ("d", "done"), ("x", "close"), ("z", "sleep/wake"),
+                ("r", "rescore"), ("t", "theme"), ("i", "settings"), ("q", "quit")]
         if self.update_v:
             keys.insert(-1, ("U", f"update to {self.update_v}"))
         if self.cfg.get("hotkeys"):

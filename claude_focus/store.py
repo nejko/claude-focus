@@ -49,6 +49,9 @@ DEFAULT_CONFIG = {
                       "~/repos", "~/git", "~/work"],  # their subfolders are offered too (folders.candidates)
     "wake_check_output": False,         # put a check's output into the wake-up message (see pending.wake_message)
     "claude_md_notice": True,           # tell a running session, with its next prompt, that ~/.claude/CLAUDE.md changed
+    "sleep_after_min": 0,               # end a PENDING or FREE session idle this long to free memory, resume it when needed (0 = off)
+    "sleep_sections": ["pending", "free"],  # the sections whose sessions may fall asleep (sleep.py)
+    "sleep_wake_on_visit": True,        # going to an asleep session's pane resumes it there
 }
 
 
