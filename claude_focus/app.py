@@ -1093,8 +1093,27 @@ class App:
 
     # ---- selection and actions -------------------------------------------
 
+    def finding(self):
+        """What / filters the list with now ("" when it does not)."""
+        return self.query if self.mode == "find" else ""
+
+    def _find_fields(self, sec, item):
+        """The parts of a row that / searches: its name, folder and text."""
+        text = self._row_parts(sec, item, path_col=True)[4]
+        return item["s"].get("name") or "", self._path(sec, item), text
+
+    def shown(self):
+        """The view as the list shows it: with a find (/), only the rows whose
+        name, folder or text has what the user typed, ignoring case."""
+        v, query = self.view or {}, self.finding()
+        if not query:
+            return v
+        return dict(v, **{sec: [i for i in v.get(sec) or []
+                                if any(look.contains(f, query) for f in self._find_fields(sec, i))]
+                          for sec, _ in SECTIONS})
+
     def rows(self):
-        v = self.view or {}
+        v = self.shown()
         return [(sec, i) for sec, _ in SECTIONS for i in v.get(sec, [])]
 
     def selected(self):
@@ -1104,7 +1123,7 @@ class App:
             for sec, i in self.rows():
                 if i["s"]["key"] == self.sel:
                     return sec, i
-        v = self.view or {}
+        v = self.shown()
         for sec in ("need", "todo"):
             if v.get(sec):
                 return sec, v[sec][0]
@@ -1124,35 +1143,11 @@ class App:
             idx = (idx + delta) % len(rows)
         self.sel = rows[idx][1]["s"]["key"]
 
-    def _row_words(self, sec, item):
-        """The text of a row that / finds: its name, folder, kind, tags and text."""
-        lead, age, kind, tags, text = self._row_parts(sec, item, path_col=True)
-        return " ".join([item["s"].get("name") or "", self._path(sec, item), kind, *tags, text])
-
-    def find_matches(self):
-        """The rows whose text has what the user typed after /, top first."""
-        return [(sec, i) for sec, i in self.rows() if look.contains(self._row_words(sec, i), self.query)]
-
-    def find_step(self, delta):
-        """/: select the first row that matches (delta 0, after each key), or
-        the next (1) or previous (-1) one, round the list. No match: the
-        selection stays."""
-        matches = self.find_matches()
-        if not matches:
-            return
-        keys = [i["s"]["key"] for _, i in matches]
-        _, cur = self.selected()
-        if delta == 0 or cur is None or cur["s"]["key"] not in keys:
-            if delta == 0:
-                self.sel = keys[0]
-                return
-            rows = [i["s"]["key"] for _, i in self.rows()]
-            here = rows.index(cur["s"]["key"]) if cur is not None and cur["s"]["key"] in rows else -1
-            after = [k for k in keys if rows.index(k) > here] if delta > 0 else \
-                [k for k in keys if rows.index(k) < here][::-1]
-            self.sel = (after or (keys if delta > 0 else keys[::-1]))[0]
-            return
-        self.sel = keys[(keys.index(cur["s"]["key"]) + delta) % len(keys)]
+    def find_first(self):
+        """/: after each key, the first row that is left is selected."""
+        rows = self.rows()
+        if rows:
+            self.sel = rows[0][1]["s"]["key"]
 
     async def go_selected(self):
         sec, item = self.selected()
@@ -1358,6 +1353,21 @@ class App:
             return
         self.mode = "main"
         await self.start_session(term, hit["cwd"], flags=f" --resume {hit['session']}")
+
+    async def _continue_running(self, term, path):
+        """c on a folder whose last session runs (or sleeps): go to it (or wake
+        it) instead of `claude --continue`, which would start a second
+        process on the same conversation. Both wrote to one transcript
+        (a cashflow session, 2026-11-17). False: it does not run."""
+        sid = folders.last_session_id(path)
+        s = next((x for x in self.sessions if x["sessionId"] == sid), None) if sid else None
+        if not s:
+            return False
+        await self.resume_hit(term, {"session": sid, "cwd": path, "label": s.get("name") or sid[:8]})
+        self.flash(f"{s.get('name')}, the last session here, runs already: "
+                   + ("woken in its pane." if s.get("asleep") else "here it is, not started twice."), 8)
+        store.log(f"continue in {short_path(path)}: {s.get('name')} runs already, not started twice")
+        return True
 
     async def choose_start(self, term, path):
         """A folder is picked. Where Claude Code ran before, ask how to start
@@ -1632,13 +1642,13 @@ class App:
             elif key == "\x1b":
                 self.mode, self.query = "main", ""  # the selection stays on the match: s, x, z act on it
             elif key in ("\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB", "\t"):
-                self.find_step(-1 if key[-1] == "A" else 1)
+                self.move(-1 if key[-1] == "A" else 1)
             elif key in ("\x7f", "\b", "\x15"):
                 self.query = "" if key == "\x15" else self.query[:-1]
-                self.find_step(0)
+                self.find_first()
             elif key.isprintable():
                 self.query += key
-                self.find_step(0)
+                self.find_first()
         elif self.mode == "close":
             s, self.closing, self.mode = self.closing, None, "main"
             if key == "y" and s:
@@ -1720,6 +1730,8 @@ class App:
             elif key in ("\r", "\n") or key in letters:
                 kind = START_KINDS[letters.index(key) if key in letters else self.pick["kind"]]
                 self.mode = "main"
+                if kind[0] == "c" and await self._continue_running(term, self.pick["path"]):
+                    return
                 await self.start_session(term, self.pick["path"], flags=kind[2])
             elif key == "\t":
                 self.mode = "main"
@@ -1857,19 +1869,18 @@ class App:
         P, cols = self.pal, self._cols(w)
         lead, age, kind, tags, text = self._row_parts(sec, item, path_col=bool(cols["path"]))
         name_tone, text_tone = ("text", "text") if selected else self.TONE[sec]
-        name = look.cut(item["s"].get("name") or "?", cols["name"])
+        find = self.finding()
+        name = look.highlight(look.cut(item["s"].get("name") or "?", cols["name"]), find)
         name = f"{fg(P[name_tone])}{B if name_tone != 'dim' else ''}{name}{R}"
         mark = f"{fg(P[sec])}{P.get('marker', '▌')}{R} " if selected else "  "
-        head = mark + look.pad(lead, cols["lead"]) + look.pad(f"{fg(P['dim'])}{age}{R}", cols["age"], right=True) + "  "
-        line = look.pad(name, cols["name"]) + "  "
+        line = (mark + look.pad(lead, cols["lead"]) + look.pad(f"{fg(P['dim'])}{age}{R}", cols["age"], right=True)
+                + "  " + look.pad(name, cols["name"]) + "  ")
         if cols["path"]:
-            path = look.cut_left(self._path(sec, item), cols["path"])
+            path = look.highlight(look.cut_left(self._path(sec, item), cols["path"]), find)
             line += look.pad(f"{fg(P['dim'])}{path}{R}", cols["path"]) + "  "
         if cols["kind"]:
             line += look.pad(f"{fg(mix(P[sec], P['bg'], 0.8))}{look.cut(kind, cols['kind'])}{R}", cols["kind"]) + " "
-        line += "".join(t + "  " for t in tags) + fg(P[text_tone]) + text + R
-        find = self.query if self.mode == "find" else ""
-        line = head + look.highlight(line, find)  # / marks what it finds, not in the priority and age
+        line += "".join(t + "  " for t in tags) + fg(P[text_tone]) + look.highlight(text, find) + R
         if not selected:
             return fit(line, w)
         out = self._on(line, P[sec], w)
@@ -2079,11 +2090,17 @@ class App:
         lines = [self.section_title("terminals", f"NEW SESSION IN {term['tty']}", "", w),
                  f"  {fg(P['text'])}{B}{look.cut_left(short_path(path), w - 4)}{R}   {dim}{about}{R}", ""]
         lw = max(len(label) for _, label, _ in START_KINDS)  # the commands in one column
+        last = folders.last_session_id(path)
+        last_s = next((s for s in self.sessions if s["sessionId"] == last), None) if last else None
         for i, (key, label, flags) in enumerate(START_KINDS):
             on = i == self.pick["kind"]
+            what = f"{self.cfg['new_session_command']}{flags}"
+            if key == "c" and last_s:
+                what = (f"it runs already ({last_s.get('name')}): "
+                        + ("wake it in its pane" if last_s.get("asleep") else "go there"))
             line = ((f"{fg(acc)}{P.get('marker', '▌')}{R} " if on else "  ") + f"{fg(acc)}{B}{key}{R}  "
                     f"{fg(P['text'] if on else P['soft'])}{look.pad(label, lw)}{R}"
-                    f"   {dim}{self.cfg['new_session_command']}{flags}{R}")
+                    f"   {dim}{what}{R}")
             lines.append(self._on(line, acc, w) if on else line)
         return lines
 
@@ -2093,7 +2110,8 @@ class App:
         P = self.pal
         v = self.view or {"need": [], "todo": [], "working": [], "pending": [], "free": [], "terminals": []}
         now = dt.datetime.now()
-        top_lines = [self._title_line(v, w, now)]
+        top_lines = [self._title_line(v, w, now)]  # the counts of all sessions, also while / filters
+        v = dict(v, **self.shown()) if self.view else v
         if self.scorer_error():
             top_lines.append(f"  {fg(P['alert'])}Scorer error: {self.scorer_error()}{R}")
         if self.update_v:
@@ -2132,6 +2150,10 @@ class App:
             list_lines = self._start_lines(inner)
         elif self.mode == "settings":
             list_lines = self._settings_lines(inner)
+        elif self.finding() and not self.rows():
+            list_lines += [f"  {fg(P['dim'])}No session has “{self.finding()}” in its name, folder or text.{R}"]
+        elif self.finding():
+            pass  # a filtered list: whether something needs the user is not the question here
         elif not self.rows():
             list_lines += [f"  {fg(P['dim'])}No Claude sessions and no free terminal.{R}"]
         elif not v.get("need") and not v.get("todo"):
@@ -2191,10 +2213,10 @@ class App:
             return "  " + self._sep().join([self._key("y", "open them"), self._key("n", "no, do not offer this layout again"),
                                      self._key("esc", "back")])
         if self.mode == "find":
-            n = len(self.find_matches()) if self.query else 0
-            count = (f"{n} match{'es' if n != 1 else ''}" if self.query else "type to find, case does not matter")
+            n, total = len(self.rows()), sum(len((self.view or {}).get(sec) or []) for sec, _ in SECTIONS)
+            count = (f"{n} of {total}" if self.query else "name, folder or text; case does not matter")
             return (f"  {fg(P['text'])}{B}/{R}{fg(P['text'])}{self.query}█{R}  {fg(P['dim'])}{count}{R}   "
-                    + self._sep().join([self._key("↑↓", "other match"), self._key("⏎", "go"),
+                    + self._sep().join([self._key("↑↓", "select"), self._key("⏎", "go"),
                                         self._key("esc", "done")]))
         if self.mode == "close":
             name = (self.closing or {}).get("name") or "this session"

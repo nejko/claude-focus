@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import re
+import tempfile
 import unittest
 from unittest import mock
 
@@ -57,6 +58,9 @@ class FindTest(unittest.TestCase):
     def selected(self):
         return self.app.selected()[1]["s"]["name"]
 
+    def names(self):
+        return [i["s"]["name"] for _, i in self.app.rows()]
+
     def screen(self):
         self.app.last_frame = None
         out = io.StringIO()
@@ -64,36 +68,46 @@ class FindTest(unittest.TestCase):
             self.app.render()
         return out.getvalue()
 
-    def test_typing_selects_the_first_match_and_arrows_go_round_the_matches(self):
+    def test_typing_leaves_only_the_matching_sessions(self):
         self.keys("/", "L", "i", "n", "k")
         self.assertEqual(self.app.mode, "find")
-        self.assertEqual([i["s"]["name"] for _, i in self.app.find_matches()], ["linkcheck", "rainbow"])
+        self.assertEqual(self.names(), ["linkcheck", "rainbow"])  # by name, and by text (the LinkCheck bill)
         self.assertEqual(self.selected(), "linkcheck")
         self.keys("\x1b[B")
         self.assertEqual(self.selected(), "rainbow")
         self.keys("\x1b[B")
-        self.assertEqual(self.selected(), "linkcheck")  # round
-        self.keys("\x1b[A")
-        self.assertEqual(self.selected(), "rainbow")
+        self.assertEqual(self.selected(), "linkcheck")  # round, among the matches only
+        self.keys("\x15", "p", "r", "o", "j")  # the folder: /Users/n/Projects/rainbow
+        self.assertEqual(self.names(), ["rainbow"])
 
-    def test_the_screen_marks_the_matches_and_says_how_many(self):
+    def test_not_by_kind_or_tags(self):
+        self.keys("/", "d", "e", "c", "i", "s", "i", "o", "n")  # every row's kind is "decision"
+        self.assertEqual(self.names(), [])
+        screen = ANSI.sub("", self.screen())
+        self.assertIn("No session has “decision”", screen)
+        self.assertIn("0 of 3", screen)
+
+    def test_the_screen_shows_only_the_matches_marked(self):
         self.keys("/", "o", "r", "b")
         screen = self.screen()
         self.assertIn(f"{MARK_ON}orb{MARK_OFF}it", screen)
         self.assertIn(f"{MARK_ON}Orb{MARK_OFF}it invoice", screen)
-        self.assertIn("1 match", ANSI.sub("", screen))
-        self.keys("\x1b")  # done: no marks, the selection stays on the match
+        plain = ANSI.sub("", screen)
+        self.assertNotIn("linkcheck", plain)
+        self.assertIn("1 of 3", plain)
+        self.assertIn("3 need you", plain)  # the title still counts all
+        self.keys("\x1b")  # done: the whole list again, the selection stays on the match
         self.assertEqual(self.app.mode, "main")
         self.assertNotIn(MARK_ON, self.screen())
+        self.assertEqual(self.names(), ["orbit", "linkcheck", "rainbow"])
         self.assertEqual(self.selected(), "orbit")
 
-    def test_backspace_and_no_match(self):
+    def test_backspace_and_letters(self):
         self.keys("/", "a", "i", "n")
-        self.assertEqual(self.selected(), "rainbow")
-        self.keys("x")  # no match: the selection stays
         self.assertEqual(self.selected(), "rainbow")
         self.keys("\x7f", "\x15")
         self.assertEqual(self.app.query, "")
+        self.assertEqual(len(self.names()), 3)  # nothing typed: all rows
         self.keys("q")  # a letter to find, not quit
         self.assertEqual(self.app.query, "q")
 
@@ -103,6 +117,30 @@ class FindTest(unittest.TestCase):
         self.assertEqual(self.app.mode, "main")
         self.app.go_selected.assert_awaited_once()
         self.assertEqual(self.app.sel, "linkcheck")
+
+
+class ContinueTest(unittest.TestCase):
+    """c in a folder whose last session runs goes to it, not to a second process."""
+
+    def test_c_goes_to_the_running_last_session(self):
+        from claude_focus import folders
+        d = tempfile.mkdtemp()
+        folder = os.path.join(d, folders._encoded("/Users/n/Projects/cashflow"))
+        os.makedirs(folder)
+        for name, t in (("old", 100), ("newest", 200)):
+            path = os.path.join(folder, name + ".jsonl")
+            open(path, "w").close()
+            os.utime(path, (t, t))
+        self.assertEqual(folders.last_session_id("/Users/n/Projects/cashflow", d), "newest")
+        app = appmod.App(None)
+        app.sessions = [{"sessionId": "newest", "key": "newest", "name": "cashflow", "pid": 7, "status": "idle",
+                         "statusSince": STAMP, "cwd": "/Users/n/Projects/cashflow"}]
+        app.resume_hit = mock.AsyncMock()
+        with mock.patch.object(folders, "last_session_id", return_value="newest"):
+            self.assertTrue(asyncio.run(app._continue_running({"tty": "ttys001"}, "/Users/n/Projects/cashflow")))
+        app.resume_hit.assert_awaited_once()
+        with mock.patch.object(folders, "last_session_id", return_value="old"):
+            self.assertFalse(asyncio.run(app._continue_running({"tty": "ttys001"}, "/Users/n/Projects/cashflow")))
 
 
 if __name__ == "__main__":

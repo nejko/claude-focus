@@ -29,6 +29,17 @@ def past_sessions(path, transcripts=TRANSCRIPTS):
     return len(times), max(times, default=0)
 
 
+def last_session_id(path, transcripts=TRANSCRIPTS):
+    """The id of the session in this folder that last wrote its transcript:
+    the one `claude --continue` takes. None when none ran here."""
+    try:
+        with os.scandir(os.path.join(transcripts, _encoded(path))) as it:
+            files = [(e.stat().st_mtime, e.name) for e in it if e.name.endswith(".jsonl")]
+    except OSError:
+        return None
+    return max(files)[1][:-len(".jsonl")] if files else None
+
+
 def _last_session(path, transcripts):
     """When a Claude session in this folder last wrote its transcript (0 = never)."""
     return past_sessions(path, transcripts)[1]
