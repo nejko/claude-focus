@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import tempfile
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -18,7 +19,7 @@ from claude_focus import queue as q  # noqa: E402
 from claude_focus import sleep  # noqa: E402
 from claude_focus import store  # noqa: E402
 
-NOW = int(dt.datetime(2026, 11, 12, 20, 0).timestamp() * 1000)
+NOW = int(time.time() // 60 * 60_000)  # now, to the minute: the engine reads the clock too
 MIN = 60_000
 STAMP = NOW - 30 * MIN  # the turn ended half an hour ago
 STARTED = NOW - 5 * 3600_000  # the process started five hours ago

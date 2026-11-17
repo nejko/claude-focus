@@ -253,6 +253,7 @@ class App:
         self.install = update.install_kind()  # how this copy was installed; a checkout is never updated
         self.cfg_mtime = store.config_mtime()  # of the config that self.cfg was read from (poll reads it again)
         self.set_sel, self.set_edit = 0, False  # the settings screen (i): its selected row, typing a value
+        self.query = ""           # what the user types after / (mode "find"): marked in every row
 
     # ---- data -------------------------------------------------------------
 
@@ -1123,6 +1124,36 @@ class App:
             idx = (idx + delta) % len(rows)
         self.sel = rows[idx][1]["s"]["key"]
 
+    def _row_words(self, sec, item):
+        """The text of a row that / finds: its name, folder, kind, tags and text."""
+        lead, age, kind, tags, text = self._row_parts(sec, item, path_col=True)
+        return " ".join([item["s"].get("name") or "", self._path(sec, item), kind, *tags, text])
+
+    def find_matches(self):
+        """The rows whose text has what the user typed after /, top first."""
+        return [(sec, i) for sec, i in self.rows() if look.contains(self._row_words(sec, i), self.query)]
+
+    def find_step(self, delta):
+        """/: select the first row that matches (delta 0, after each key), or
+        the next (1) or previous (-1) one, round the list. No match: the
+        selection stays."""
+        matches = self.find_matches()
+        if not matches:
+            return
+        keys = [i["s"]["key"] for _, i in matches]
+        _, cur = self.selected()
+        if delta == 0 or cur is None or cur["s"]["key"] not in keys:
+            if delta == 0:
+                self.sel = keys[0]
+                return
+            rows = [i["s"]["key"] for _, i in self.rows()]
+            here = rows.index(cur["s"]["key"]) if cur is not None and cur["s"]["key"] in rows else -1
+            after = [k for k in keys if rows.index(k) > here] if delta > 0 else \
+                [k for k in keys if rows.index(k) < here][::-1]
+            self.sel = (after or (keys if delta > 0 else keys[::-1]))[0]
+            return
+        self.sel = keys[(keys.index(cur["s"]["key"]) + delta) % len(keys)]
+
     async def go_selected(self):
         sec, item = self.selected()
         if not item:
@@ -1563,6 +1594,8 @@ class App:
                 self.flash("A free terminal: Enter starts a new session in it.")
             elif key == "x" and item:
                 await self.ask_close(item)
+            elif key == "/":
+                self.mode, self.query = "find", ""
             elif key == "z" and item:
                 await self.sleep_or_wake(item)
             elif key == "Z" and item:
@@ -1592,6 +1625,20 @@ class App:
                 await self.run_update()
             elif key == "q":
                 raise SystemExit
+        elif self.mode == "find":
+            if key in ("\r", "\n"):
+                self.mode, self.query = "main", ""
+                await self.go_selected()
+            elif key == "\x1b":
+                self.mode, self.query = "main", ""  # the selection stays on the match: s, x, z act on it
+            elif key in ("\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB", "\t"):
+                self.find_step(-1 if key[-1] == "A" else 1)
+            elif key in ("\x7f", "\b", "\x15"):
+                self.query = "" if key == "\x15" else self.query[:-1]
+                self.find_step(0)
+            elif key.isprintable():
+                self.query += key
+                self.find_step(0)
         elif self.mode == "close":
             s, self.closing, self.mode = self.closing, None, "main"
             if key == "y" and s:
@@ -1813,15 +1860,21 @@ class App:
         name = look.cut(item["s"].get("name") or "?", cols["name"])
         name = f"{fg(P[name_tone])}{B if name_tone != 'dim' else ''}{name}{R}"
         mark = f"{fg(P[sec])}{P.get('marker', '▌')}{R} " if selected else "  "
-        line = (mark + look.pad(lead, cols["lead"]) + look.pad(f"{fg(P['dim'])}{age}{R}", cols["age"], right=True)
-                + "  " + look.pad(name, cols["name"]) + "  ")
+        head = mark + look.pad(lead, cols["lead"]) + look.pad(f"{fg(P['dim'])}{age}{R}", cols["age"], right=True) + "  "
+        line = look.pad(name, cols["name"]) + "  "
         if cols["path"]:
             path = look.cut_left(self._path(sec, item), cols["path"])
             line += look.pad(f"{fg(P['dim'])}{path}{R}", cols["path"]) + "  "
         if cols["kind"]:
             line += look.pad(f"{fg(mix(P[sec], P['bg'], 0.8))}{look.cut(kind, cols['kind'])}{R}", cols["kind"]) + " "
         line += "".join(t + "  " for t in tags) + fg(P[text_tone]) + text + R
-        return self._on(line, P[sec], w) if selected else fit(line, w)
+        find = self.query if self.mode == "find" else ""
+        line = head + look.highlight(line, find)  # / marks what it finds, not in the priority and age
+        if not selected:
+            return fit(line, w)
+        out = self._on(line, P[sec], w)
+        # A theme with "select" draws the selected row in one color, without the marks: mark it again.
+        return look.highlight(out, find) if P.get("select") and find else out
 
     def _on(self, line, color, w):
         """The selected row: on a tint of its section's color; in a theme with
@@ -2137,6 +2190,12 @@ class App:
         if self.mode == "restore":
             return "  " + self._sep().join([self._key("y", "open them"), self._key("n", "no, do not offer this layout again"),
                                      self._key("esc", "back")])
+        if self.mode == "find":
+            n = len(self.find_matches()) if self.query else 0
+            count = (f"{n} match{'es' if n != 1 else ''}" if self.query else "type to find, case does not matter")
+            return (f"  {fg(P['text'])}{B}/{R}{fg(P['text'])}{self.query}█{R}  {fg(P['dim'])}{count}{R}   "
+                    + self._sep().join([self._key("↑↓", "other match"), self._key("⏎", "go"),
+                                        self._key("esc", "done")]))
         if self.mode == "close":
             name = (self.closing or {}).get("name") or "this session"
             return (f"  {fg(P['need'])}{B}Close {name} with /exit?{R} {fg(P['dim'])}Its conversation stays: "
@@ -2179,7 +2238,7 @@ class App:
             return "  " + self._sep().join([self._key("⏎", what),
                                      self._key("↑↓", "select"), self._key("tab", "just go to the terminal"),
                                      self._key("esc", "cancel")])
-        keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("n", "new session"), ("s", "snooze"),
+        keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("/", "find"), ("n", "new session"), ("s", "snooze"),
                 ("u", "unwait"), ("p", "priority"), ("d", "done"), ("x", "close"), ("z", "sleep/wake"),
                 ("r", "rescore"), ("t", "theme"), ("i", "settings"), ("q", "quit")]
         if self.update_v:

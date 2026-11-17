@@ -286,6 +286,7 @@ screen has the keys, its title bar is green (in a theme, the theme's color).
 |---|---|
 | Enter | Go to the selected session; its pane is maximized (in herdr: zoomed). If it asks a question, the focus screen comes back when you submit the answers. On a free terminal: choose a folder for a new session there (see "Free terminals") |
 | ↑ ↓ (or k j) | Select another row. The list wraps: ↓ on the last row selects the first, ↑ on the first selects the last |
+| / | Find: type, and every row marks where it has what you typed (name, folder, kind, text; case does not matter), and the first such row is selected. ↑ ↓ go to the other matches, Enter goes to the selected session, Esc ends the find and leaves the selection on the match (so s, x or z act on it) |
 | n | Start a new session: choose a folder for the first free terminal |
 | Esc | Select the top of the queue again |
 | s | Snooze the selected session: 1 h, 3 h, tomorrow 09:00, Monday 09:00, or a time you type |

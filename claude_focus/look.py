@@ -68,6 +68,49 @@ def upper(line):
     return "".join(out) + line[pos:].upper()
 
 
+MARK_ON, MARK_OFF = "\x1b[7m", "\x1b[27m"  # reverse video: it keeps the text's own colors
+
+
+def _low(text):
+    """Lower case, one character for one: a character whose lower case is
+    longer (İ) stays, so positions in the text and in its lower case agree."""
+    return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
+
+
+def highlight(line, query, on=MARK_ON, off=MARK_OFF):
+    """Mark every place where query occurs in the visible text of a colored
+    line, ignoring case (the find of the focus screen, /). A color code
+    inside a mark is kept, and the mark goes on after it."""
+    if not query:
+        return line
+    plain = ANSI.sub("", line)
+    low, q = _low(plain), _low(query)
+    marked, j = set(), low.find(q)
+    while j >= 0:
+        marked.update(range(j, j + len(q)))
+        j = low.find(q, j + len(q))
+    if not marked:
+        return line
+    out, vis, inside, i = [], 0, False, 0
+    while i < len(line):
+        m = ANSI.match(line, i)
+        if m:
+            out.append(m.group() + (on if inside else ""))  # a reset (\x1b[0m) ends reverse video too
+            i = m.end()
+            continue
+        if (vis in marked) != inside:
+            inside = not inside
+            out.append(on if inside else off)
+        out.append(line[i])
+        vis, i = vis + 1, i + 1
+    return "".join(out) + (off if inside else "")
+
+
+def contains(text, query):
+    """True when the visible text has query in it, ignoring case."""
+    return bool(query) and _low(query) in _low(ANSI.sub("", text))
+
+
 def cut(text, n):
     """Plain text to at most n columns, with … where it was cut."""
     if n <= 0:
