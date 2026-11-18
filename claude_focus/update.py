@@ -171,17 +171,23 @@ def script(kind, setup_cmd):
     the whole environment that this process runs from, which Windows refuses
     while a program in it runs (PowerShell, three tries). Elsewhere sh."""
     cmds = [[shutil.which(c[0]) or c[0], *c[1:]] for c in commands(kind)]
+    # setup --yes runs also when the install failed: it starts the service
+    # again (on the old version), which tries again after AUTO_RETRY_H.
     if system.WINDOWS:
         q = lambda a: "'" + str(a).replace("'", "''") + "'"  # noqa: E731
         steps = "; ".join(
-            "$ok = $false; for ($i = 0; $i -lt 3 -and -not $ok; $i++) { Start-Sleep 5; & "
-            + " ".join(q(a) for a in c) + "; $ok = ($LASTEXITCODE -eq 0) }; if (-not $ok) { exit 1 }"
+            "if ($ok) { $ok = $false; for ($i = 0; $i -lt 5 -and -not $ok; $i++) { Start-Sleep 6; & "
+            + " ".join(q(a) for a in c) + "; $ok = ($LASTEXITCODE -eq 0) } }"
             for c in cmds)
-        # Out-File -Encoding utf8: Windows PowerShell 5.1 writes *>> in UTF-16, which mixed the log's encodings.
-        return (f"& {{ {steps}; & {' '.join(q(a) for a in setup_cmd)} }} *>&1 | "
-                f"Out-File -FilePath {q(LOG)} -Append -Encoding utf8")
+        # Out-File -Encoding utf8: Windows PowerShell 5.1 writes *>> in UTF-16, which mixed the log's
+        # encodings; "$_" writes a native program's stderr as its text, not as a PowerShell error.
+        return (f"& {{ $ok = $true; {steps}; if (-not $ok) {{ 'install failed: the service starts again "
+                f"on the old version' }}; & {' '.join(q(a) for a in setup_cmd)} }} *>&1 | "
+                f"ForEach-Object {{ \"$_\" }} | Out-File -FilePath {q(LOG)} -Append -Encoding utf8")
     run = " && ".join(" ".join(shlex.quote(a) for a in c) for c in cmds)
-    return f"( sleep 3 && {run} && {' '.join(shlex.quote(a) for a in setup_cmd)} ) >> {shlex.quote(LOG)} 2>&1"
+    setup = " ".join(shlex.quote(a) for a in setup_cmd)
+    return f"( sleep 3; {run} || echo 'install failed: the service starts again on the old version'; {setup} ) " \
+           f">> {shlex.quote(LOG)} 2>&1"
 
 
 def spawn(kind):
@@ -193,9 +199,11 @@ def spawn(kind):
         f.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} automatic update from {__version__} ({kind})\n")
     text = script(kind, setup_cmd)
     if system.WINDOWS:
-        flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        # A hidden console, not none: powershell.exe started with DETACHED_PROCESS
+        # ended at once and did nothing (Windows 11 test PC, 2026-11-18).
+        flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
                  | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
-        argv = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", text]
+        argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", text]
         try:
             subprocess.Popen(argv, creationflags=flags, close_fds=True, cwd=store.DIR,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

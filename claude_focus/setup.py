@@ -436,8 +436,12 @@ class Setup:
     # 8
     def focus_window(self, kind, api, info):
         where = "herdr tab" if kind == terminal.HERDR else "iTerm2 window"
+        from . import update
         if info.get("focus_running"):
             self.done("the focus screen is open")
+        elif update.relaunch_due(store.load_state()):
+            # An automatic update closed it: the new service opens it again in its own pane.
+            self.done("the focus screen opens again in its pane, after the update")
         elif self.dry_run:
             self.change(f"open the focus screen in a new {where}")
         elif api and _open_focus_window(kind, command_path()):

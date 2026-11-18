@@ -49,17 +49,18 @@ class ScriptTest(unittest.TestCase):
         with mock.patch.object(update.system, "WINDOWS", False), \
                 mock.patch.object(update.shutil, "which", lambda c: "/bin/" + c):
             text = update.script("uv", ["/bin/claude-focus", "setup", "--yes"])
-        self.assertIn("/bin/uv tool install claude-focus@latest && /bin/claude-focus setup --yes", text)
+        self.assertIn("/bin/uv tool install claude-focus@latest || echo 'install failed", text)
+        self.assertIn("; /bin/claude-focus setup --yes )", text)  # setup also after a failed install
         self.assertIn(">> ", text)
 
     def test_windows_retries_and_logs(self):
         with mock.patch.object(update.system, "WINDOWS", True), \
                 mock.patch.object(update.shutil, "which", lambda c: "C:\\Users\\ana\\.local\\bin\\" + c + ".exe"):
             text = update.script("uv", ["C:\\Users\\ana\\.local\\bin\\claude-focus.exe", "setup", "--yes"])
-        self.assertIn("for ($i = 0; $i -lt 3 -and -not $ok; $i++) { Start-Sleep 5; & "
+        self.assertIn("for ($i = 0; $i -lt 5 -and -not $ok; $i++) { Start-Sleep 6; & "
                       "'C:\\Users\\ana\\.local\\bin\\uv.exe' 'tool' 'install' 'claude-focus@latest'", text)
-        self.assertIn("if (-not $ok) { exit 1 }; & 'C:\\Users\\ana\\.local\\bin\\claude-focus.exe' 'setup' '--yes'",
-                      text)
+        self.assertIn("old version' }; & 'C:\\Users\\ana\\.local\\bin\\claude-focus.exe' 'setup' '--yes'",
+                      text)  # setup also after a failed install
         self.assertTrue(text.rstrip().endswith("update.log' -Append -Encoding utf8"))
 
     def test_a_test_source(self):
@@ -131,6 +132,15 @@ class EngineTest(unittest.TestCase):
         self.app.live, self.app.cfg["auto_update"] = [], False
         asyncio.run(self.app._auto_update(store.load_state()))
         self.spawn.assert_not_called()
+
+    def test_setup_does_not_open_a_second_focus_screen_after_an_update(self):
+        from claude_focus import setup
+        store.update_state(lambda st: st.__setitem__("update", {"relaunch": {"pane": "w1:p3",
+                                                                             "at": int(time.time() * 1000)}}))
+        s = setup.Setup(yes=True)
+        with mock.patch.object(setup, "_open_focus_window") as opened, mock.patch("builtins.print"):
+            s.focus_window("herdr", True, {})
+        opened.assert_not_called()
 
     def test_the_new_engine_opens_the_focus_screen_again(self):
         store.update_state(lambda st: st.__setitem__("update", {"relaunch": {"pane": "w1:p3",
