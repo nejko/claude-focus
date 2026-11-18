@@ -545,7 +545,12 @@ screen's own pane.
 Enter on a free terminal, or `n` for the first one, opens a list of folders
 for a new session. When no terminal is free, `n` starts one in a new window
 (in herdr a new tab), as Cmd+N would: it opens when you have picked the
-folder, with `session_profile`, and the session starts in it. It holds every folder that Claude Code has run in (Claude
+folder, with `session_profile`, and the session starts in it. In herdr the
+new tab is named by the next free number in the workspace (`3`), and once
+its session has its first prompt, by 1 to 3 words about that task
+(`Bančni izpiski`), which `history_model` writes (about $0.0003); a name you
+gave the session (`/rename`) wins, and a tab you renamed yourself stays as
+it is (`"tab_names": false` turns this off). It holds every folder that Claude Code has run in (Claude
 Code's own list in `~/.claude.json`) and the subfolders of your project
 folders (`project_roots`), the most recently used first, with the time of
 the last session there. Type to search: every word you type must be in the
@@ -804,6 +809,7 @@ focus screen opens again.
 | `sleep_after_min` | `0` | End a PENDING or FREE session that has been idle this many minutes, and resume it when needed (`0` = off; see "Sleeping sessions") |
 | `sleep_sections` | `["pending", "free"]` | The sections whose sessions may fall asleep |
 | `sleep_wake_on_visit` | `true` | Going to an asleep session's pane resumes it there |
+| `tab_names` | `true` | herdr: a tab that `n` opens is named by a number, then by its session's task (see "Free terminals") |
 | `hotkeys`, `hotkey_go`, `hotkey_focus_window` | `false`, ⌃⌥N, ⌃⌥F | iTerm2's global hotkeys (only a focus screen registers them) |
 | `free_profile`, `session_profile` | `"Available"`, `"Default"` | iTerm2: the profiles of free terminals and of sessions |
 | `auto_profiles` | `false` | iTerm2: switch those profiles by itself (setup turns it on if you want free terminals) |

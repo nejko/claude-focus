@@ -18,6 +18,7 @@ from . import pending as pend
 from . import queue as q
 from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, terminal, themes, update, watch
 from . import sleep as sleeping
+from . import tabname
 from .look import B, R, bg, fg, fit, mix, width
 from .screen import EMPTY
 from .terminal import SHELLS
@@ -254,6 +255,7 @@ class App:
         self.cfg_mtime = store.config_mtime()  # of the config that self.cfg was read from (poll reads it again)
         self.set_sel, self.set_edit = 0, False  # the settings screen (i): its selected row, typing a value
         self.query = ""           # what the user types after / (mode "find"): marked in every row
+        self.naming = set()       # herdr tab ids whose name is being made now (_name_tabs)
 
     # ---- data -------------------------------------------------------------
 
@@ -296,6 +298,7 @@ class App:
                 except Exception as ex:  # never let it break the waker
                     store.log(f"profile switch error: {ex!r}")
             self._follow_parked()
+            await self._name_tabs(store.load_state())
             await self._wake_on_visit()
             await self.pending_tick(store.load_state())
         state = store.load_state()
@@ -811,6 +814,66 @@ class App:
         store.log(f"wake {s.get('name')}: a background session, resumed in a new window")
         return True, ""
 
+    # ---- herdr tab names (tabname.py) -------------------------------------
+
+    async def _name_tabs(self, state):
+        """The engine names each tab that n opened (state "tab_names"): when a
+        session runs in it and its first prompt is there, the tab gets 1 to 3
+        words about that task, or the name the user gave the session. A tab
+        that the user renamed, or that closed, is forgotten, and so is one in
+        which no session started within a day."""
+        recs = state.get("tab_names") or {}
+        if not recs or not hasattr(self.bridge, "rename_tab"):
+            return
+        labels = await self.bridge.tab_labels()
+        if not labels:
+            return  # herdr did not answer: try again at the next poll
+        now_ms, drop = time.time() * 1000, {}
+        for tab, rec in recs.items():
+            if tab in self.naming:
+                continue
+            if tab not in labels:
+                drop[tab] = "it closed"
+            elif labels[tab] != rec.get("label"):
+                drop[tab] = f"renamed to {labels[tab]!r} by {store.user()}"
+            elif now_ms - rec.get("at", now_ms) > 86_400_000:
+                drop[tab] = "no session started in it within a day"
+            else:
+                panes = self.bridge.tab_panes(tab)
+                s = next((x for x in self.live if self.pane_of(x) in panes), None)
+                if s:
+                    self.naming.add(tab)
+                    asyncio.ensure_future(self._guard("tab name", self._name_tab(tab, rec, s)))
+        if drop:
+            def fn(st):
+                for t in drop:
+                    (st.get("tab_names") or {}).pop(t, None)
+            store.update_state(fn)
+            for tab, why in drop.items():
+                store.log(f"tab {recs[tab].get('label')}: no name given, {why}")
+
+    async def _name_tab(self, tab, rec, s):
+        try:
+            if s.get("nameSource") == "user" and s.get("name"):
+                label = tabname.tidy(s["name"])
+            else:
+                prompt = await asyncio.get_event_loop().run_in_executor(
+                    None, tabname.first_prompt, s.get("cwd"), s["sessionId"])
+                if not prompt:
+                    return  # no prompt yet: the next poll looks again
+                label = await tabname.label_for(prompt, self.cfg.get("history_model"), s.get("name"))
+            if not label:
+                return
+            current = (await self.bridge.tab_labels()).get(tab)
+            if current != rec.get("label"):
+                return  # renamed meanwhile, or closed: the next poll forgets it
+            if await self.bridge.rename_tab(tab, label):
+                store.update_state(lambda st: (st.get("tab_names") or {}).pop(tab, None))
+                store.log(f"tab {rec.get('label')} renamed to {label!r} after the first prompt of {s.get('name')}")
+                self.wake.set()
+        finally:
+            self.naming.discard(tab)
+
     # ---- sleeping sessions (sleep.py) -------------------------------------
 
     async def _sleep_tick(self, state):
@@ -1261,11 +1324,20 @@ class App:
         if not term.get("new"):
             return term
         self.flash(f"Opening {term['tty']}…", 15)  # the shell can take seconds to start
-        pane = await self.bridge.new_terminal()
+        label = None
+        if self.cfg.get("tab_names", True) and hasattr(self.bridge, "tab_labels"):
+            # herdr: the tab is named by the next free number, and by its session's task later (_name_tabs)
+            labels = await self.bridge.tab_labels(self.bridge.active_workspace())
+            label = tabname.next_number(labels.values())
+        pane = await self.bridge.new_terminal(label=label) if label else await self.bridge.new_terminal()
         if not pane:
             self.flash(f"{self.bridge.label} opened no new window: nothing started.")
             return None
-        store.log(f"opened {term['tty']} for a new session")
+        tab = self.bridge.tab_of(pane) if label else None
+        if tab:
+            rec = {"label": label, "at": int(time.time() * 1000)}
+            store.update_state(lambda st: st.setdefault("tab_names", {}).__setitem__(tab, rec))
+        store.log(f"opened {term['tty']} for a new session" + (f", tab {label}" if label else ""))
         return dict(term, new=False, pane=pane)
 
     async def go_terminal(self, item=None):

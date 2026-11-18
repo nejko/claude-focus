@@ -185,6 +185,19 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.fake.sent("pane.send_text"),
                          [("pane.send_text", {"pane_id": "w1:p9", "text": "claude attach 7\r"})])
 
+    def test_a_named_tab_and_a_rename(self):
+        async def run(b):
+            pane = await b.new_terminal(label="3")
+            labels = await b.tab_labels("w1")
+            ok = await b.rename_tab("w1:t2", "Bančni izpiski")
+            return pane, b.tab_of(pane), labels, ok, b.active_workspace()
+        pane, tab, labels, ok, ws = self.run_bridge(run)
+        self.assertEqual((pane, tab, ok, ws), ("w1:p9", "w1:t2", True, "w1"))
+        self.assertEqual(self.fake.sent("tab.create")[0][1]["label"], "3")
+        self.assertEqual(self.fake.sent("tab.list")[0][1], {"workspace_id": "w1"})
+        self.assertEqual(labels, {"w1:t1": "1", "w2:t1": "2"})
+        self.assertEqual(self.fake.sent("tab.rename"), [("tab.rename", {"tab_id": "w1:t2", "label": "Bančni izpiski"})])
+
     def test_sidebar_tokens_are_sent_when_they_change_and_cleared_after(self):
         async def report(b):
             await b.report({"w1:p1": ("need you", 87.4, "Approve the deploy")})

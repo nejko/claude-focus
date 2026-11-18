@@ -208,7 +208,7 @@ class Bridge:
         k = self._known.get(sid)
         return k["session"] if k else None
 
-    async def new_terminal(self):
+    async def new_terminal(self, label=None):
         """A new window at a bare shell, as Cmd+N gives, for a new session
         when no terminal is free; in the session profile, since the session
         starts in it at once. Its pane id once the shell runs, or None."""

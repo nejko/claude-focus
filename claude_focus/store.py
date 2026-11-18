@@ -52,6 +52,7 @@ DEFAULT_CONFIG = {
     "sleep_after_min": 0,               # end a PENDING or FREE session idle this long to free memory, resume it when needed (0 = off)
     "sleep_sections": ["pending", "free"],  # the sections whose sessions may fall asleep (sleep.py)
     "sleep_wake_on_visit": True,        # going to an asleep session's pane resumes it there
+    "tab_names": True,                  # herdr: a tab that n opens gets a number, then a name from its first prompt
 }
 
 

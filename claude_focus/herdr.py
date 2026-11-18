@@ -157,6 +157,7 @@ class Bridge:
         self.front = (0, None)  # (Unix s, front_is_herdr())
         self.dark = (0, "dark")
         self.reported = {}      # pane id -> (tokens, Unix s) sent to the sidebar
+        self.made_tabs = {}     # pane id -> tab id of the tabs that new_terminal made
 
     async def call(self, method, params=None):
         return await request(self.path, method, params)
@@ -342,12 +343,16 @@ class Bridge:
             self.dark = (time.time(), theme)
         return theme
 
-    async def new_terminal(self):
+    async def new_terminal(self, label=None):
         """A new tab at a bare shell, for a new session when no pane is free;
-        its pane id once the shell runs, or None."""
+        its pane id once the shell runs, or None. label: the tab's name."""
+        params = {"focus": False, "cwd": os.path.expanduser("~")}
+        if label:
+            params["label"] = label
         try:
-            made = await self.call("tab.create", {"focus": False, "cwd": os.path.expanduser("~")})
+            made = await self.call("tab.create", params)
             pane = made["root_pane"]["pane_id"]
+            self.made_tabs[pane] = (made.get("tab") or {}).get("tab_id")
             end = time.time() + SHELL_WAIT
             while time.time() < end:  # type once the shell runs: before that, its startup may eat the keys
                 info = (await self.call("pane.process_info", {"pane_id": pane}))["process_info"]
@@ -359,6 +364,35 @@ class Bridge:
             return pane
         except (Error, KeyError):
             return None
+
+    def active_workspace(self):
+        """The workspace of herdr's focused pane (as of the last refresh), where
+        tab.create puts a new tab; None when no pane is focused."""
+        return next((r.get("workspace_id") for r in self.panes.values() if r.get("focused")), None)
+
+    def tab_of(self, pane):
+        """The tab id of a pane: from the last refresh, or from new_terminal."""
+        return (self.panes.get(pane) or {}).get("tab_id") or self.made_tabs.get(pane)
+
+    def tab_panes(self, tab):
+        """The panes of a tab, as of the last refresh."""
+        return [p for p, r in self.panes.items() if r.get("tab_id") == tab]
+
+    async def tab_labels(self, workspace=None):
+        """{tab id: label} of one workspace's tabs (None: every tab); {} when herdr does not answer."""
+        try:
+            tabs = (await self.call("tab.list", {"workspace_id": workspace} if workspace else None))["tabs"]
+        except (Error, KeyError):
+            return {}
+        return {t["tab_id"]: t.get("label") or "" for t in tabs}
+
+    async def rename_tab(self, tab, label):
+        """Give a tab a new name (tab.rename); False when herdr refuses."""
+        try:
+            await self.call("tab.rename", {"tab_id": tab, "label": label})
+            return True
+        except Error:
+            return False
 
     async def open_window(self, command):
         """A new tab in the workspace the user looks at, running command."""
