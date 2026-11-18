@@ -10,7 +10,6 @@ user's messages and Claude's replies (no tool output) in
 ~/.claude-focus/history.db. The engine runs it every INDEX_SECONDS in its
 own process; it reads only what a transcript gained since the last run."""
 import calendar
-import fcntl
 import json
 import os
 import re
@@ -18,7 +17,7 @@ import sqlite3
 import time
 import unicodedata
 
-from . import store
+from . import store, system
 
 TRANSCRIPTS = os.path.expanduser("~/.claude/projects")
 DB = os.path.join(store.DIR, "history.db")
@@ -164,9 +163,7 @@ def _alone(db, work):
     """work() unless another run holds the lock (then 0): two runs would add
     the same messages twice, or pay twice for one description."""
     with open(db + ".lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not system.lock(lock, block=False):
             return 0
         return work()
 

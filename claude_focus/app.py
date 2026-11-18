@@ -6,22 +6,21 @@ import asyncio
 import datetime as dt
 import json
 import os
-import shlex
 import shutil
 import sys
-import termios
+import threading
 import time
-import tty as ttymod
 
 from . import costs, folders, look
 from . import pending as pend
 from . import queue as q
-from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, terminal, themes, update, watch
+from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, system, terminal
+from . import themes, update, watch
 from . import sleep as sleeping
 from . import tabname
 from .look import B, R, bg, fg, fit, mix, width
 from .screen import EMPTY
-from .terminal import SHELLS
+from .terminal import shell_name, start_command
 
 FOCUS_BAR = "\033[1;30;42m"  # the title bar while this window has the keys: bold black on green
 # A status must hold this long before it is scored. A Claude score costs
@@ -137,7 +136,8 @@ def marked(text, words, tone, match):
 
 def short_path(path):
     home = os.path.expanduser("~")
-    return "~" + path[len(home):] if path == home or (path or "").startswith(home + "/") else path or "?"
+    inside = path == home or (path or "").startswith((home + "/", home + os.sep))
+    return "~" + path[len(home):] if inside else path or "?"
 
 
 def work_label(s):
@@ -146,12 +146,7 @@ def work_label(s):
     return label + (" (background session)" if s.get("kind") in ("bg", "background") else "")
 
 
-def _pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+_pid_alive = system.pid_alive
 
 
 def log_status_changes(before, after):
@@ -178,6 +173,43 @@ def log_status_changes(before, after):
         store.log(f"status {old[key].get('name')}: ended")
 
 
+# Windows: msvcrt.getwch gives an arrow key as \xe0 (or \x00) and a letter
+WIN_KEYS = {"H": "\x1b[A", "P": "\x1b[B", "M": "\x1b[C", "K": "\x1b[D"}
+
+
+def win_keys(getwch, kbhit):
+    """One read from the Windows console: a key, and the keys that came with
+    it (an escape sequence that the console passes through as characters),
+    in the form tokens() splits. Ctrl-C ends the focus screen, as on a Unix
+    terminal."""
+    out = ""
+    while True:
+        c = getwch()
+        if c in ("\x00", "\xe0"):
+            out += WIN_KEYS.get(getwch(), "")
+        elif c == "\x03":
+            raise KeyboardInterrupt
+        else:
+            out += c
+        if not kbhit():
+            return out
+
+
+def _read_keys_windows(loop, keyq):
+    """A thread: put the console's keys into keyq (Windows has no add_reader
+    for the console)."""
+    import _thread
+    import msvcrt
+    while True:
+        try:
+            data = win_keys(msvcrt.getwch, msvcrt.kbhit)
+        except KeyboardInterrupt:
+            _thread.interrupt_main()
+            return
+        if data:
+            loop.call_soon_threadsafe(keyq.put_nowait, data)
+
+
 def tokens(data):
     """Split one read from stdin into keys: arrow keys arrive as ESC [ A."""
     out, i = [], 0
@@ -202,6 +234,7 @@ class App:
     def __init__(self, bridge, headless=False, passive=False):
         self.headless = headless
         self.passive = passive
+        self._tasks = set()  # background tasks, kept until they end (_spawn)
         self.cfg = store.load_config()
         self.bridge = bridge
         self.sessions = []        # the live sessions, then a row for each asleep one (sleep.rows)
@@ -337,7 +370,7 @@ class App:
             restore.prune(self.run_id)
         except OSError as ex:
             store.log(f"layouts not pruned: {ex!r}")
-        asyncio.ensure_future(self._guard("auto restore", self._auto_restore()))
+        self._spawn(self._guard("auto restore", self._auto_restore()))
 
     async def _auto_restore(self):
         """After a restart prepared with `claude-focus reboot`: open the saved
@@ -364,7 +397,7 @@ class App:
         `claude-focus show`)."""
         if self.headless or not self.cfg.get("hotkeys") or not self.bridge.hotkeys:
             return
-        asyncio.ensure_future(self._guard("hotkeys", self.bridge.watch_hotkeys({
+        self._spawn(self._guard("hotkeys", self.bridge.watch_hotkeys({
             self.cfg["hotkey_go"]: self.go_top,
             self.cfg["hotkey_focus_window"]: self.show_focus_window,
         })))
@@ -407,7 +440,8 @@ class App:
             self.index_proc = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "claude_focus", "index", stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-                preexec_fn=lambda: os.nice(10))
+                **({"creationflags": system.HIDDEN.get("creationflags", 0) | 0x4000}  # BELOW_NORMAL_PRIORITY_CLASS
+                   if system.WINDOWS else {"preexec_fn": lambda: os.nice(10)}))
         except OSError as ex:
             store.log(f"index not started: {ex!r}")
 
@@ -417,13 +451,13 @@ class App:
         if status != self.last_status or int(time.time()) % 30 < self.cfg["poll_seconds"]:
             self.last_status = status
             tmp = STATUS_FILE + ".tmp"
-            with open(tmp, "w") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(dict(status, at=int(time.time())), f)
-            os.replace(tmp, STATUS_FILE)
+            system.replace(tmp, STATUS_FILE)
 
     def _read_status(self):
         try:
-            with open(STATUS_FILE) as f:
+            with open(STATUS_FILE, encoding="utf-8") as f:
                 self.remote = json.load(f)
         except (OSError, ValueError):
             self.remote = {}
@@ -436,7 +470,7 @@ class App:
         for s in self.sessions:
             if s["key"] in keys and s["key"] not in self.scoring and not s.get("asleep"):
                 self.scoring.add(s["key"])
-                asyncio.ensure_future(self._score(s))
+                self._spawn(self._score(s))
 
     def scoring_now(self):
         return self.scoring if self.engine else set(self.remote.get("scoring", []))
@@ -477,7 +511,7 @@ class App:
         todo.sort(key=lambda s: s["statusSince"])
         for s in todo:
             self.scoring.add(s["key"])
-            asyncio.ensure_future(self._score(s))
+            self._spawn(self._score(s))
 
     async def _score(self, s):
         key = s["key"]
@@ -619,7 +653,7 @@ class App:
             if sid not in self.claude_panes:
                 continue
             name, last = self.claude_panes[sid]
-            if (job or "").lstrip("-") in SHELLS:
+            if shell_name(job):
                 del self.claude_panes[sid]
                 if profile != free and await self.bridge.set_profile(sid, free):
                     store.log(f"pane {tty}: {name} ended, the terminal is free (profile {free})")
@@ -696,7 +730,7 @@ class App:
             elif (p.get("check") and sid not in self.checking
                   and now_ms - (p.get("last_check") or 0) >= p.get("every_min", 5) * 60000):
                 self.checking.add(sid)
-                asyncio.ensure_future(self.run_check(s, p))
+                self._spawn(self.run_check(s, p))
 
     def _note_seen(self):
         """Remember when the user's keys were last in each session's pane (state
@@ -735,9 +769,10 @@ class App:
     async def run_check(self, s, p):
         sid = s["sessionId"]
         try:
-            proc = await asyncio.create_subprocess_shell(
-                p["check"], cwd=p.get("cwd") or os.path.expanduser("~"),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            proc = await asyncio.create_subprocess_exec(
+                *system.shell_argv(p["check"]), cwd=p.get("cwd") or os.path.expanduser("~"),
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT, **system.HIDDEN)
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), timeout=CHECK_TIMEOUT)
                 rc, out = proc.returncode, out.decode("utf-8", "replace")
@@ -807,9 +842,10 @@ class App:
         # Ctrl-U first: the new window takes the keys, and what the user typed
         # meanwhile lands in its prompt (a live test got ↑ and "cd" from history).
         # In the session's folder: elsewhere Claude Code first asks whether to trust that folder.
-        where = f"cd {shlex.quote(s['cwd'])} && " if s.get("cwd") else ""
-        line = f"\x15{where}{shlex.quote(claude)} --resume {s['sessionId']} {shlex.quote(msg)}\r"
-        if not await self.bridge.send_text(pane, line):
+        job = await self._shell_of(pane)
+        line = terminal.start_command(job, s.get("cwd") or os.path.expanduser("~"),
+                                      terminal.command_line(job, [claude, "--resume", s["sessionId"], msg]))
+        if line is None or not await self.bridge.send_text(pane, line):
             return False, "the new window took no text"
         store.log(f"wake {s.get('name')}: a background session, resumed in a new window")
         return True, ""
@@ -1000,7 +1036,7 @@ class App:
         if any(self.pane_of(s) == pane for s in self.live):
             return  # it woke in its own pane
         for sid, _, profile, _, job in await self.bridge.pane_info():
-            if sid == pane and (job or "").lstrip("-") in SHELLS and profile != self.cfg["free_profile"]:
+            if sid == pane and terminal.shell_name(job) and profile != self.cfg["free_profile"]:
                 await self.bridge.set_profile(sid, self.cfg["free_profile"])
 
     async def wake_asleep(self, s, message=None, go=False):
@@ -1015,14 +1051,17 @@ class App:
             return True, ""  # on its way already
         pane = rec.get("pane")
         jobs = {p[0]: p[4] for p in await self.bridge.pane_info()}
-        if pane not in jobs or (jobs[pane] or "").lstrip("-") not in SHELLS:
+        if pane not in jobs or not terminal.shell_name(jobs[pane]):
             if not hasattr(self.bridge, "new_terminal"):
                 return False, f"its {self.bridge.label} pane is gone"
             pane = await self.bridge.new_terminal()
             if not pane:
                 return False, f"{self.bridge.label} opened no window for it"
-        # Ctrl-U first: anything typed at that shell prompt goes away.
-        if not await self.bridge.send_text(pane, "\x15" + sleeping.resume_line(rec, message) + "\r"):
+        # Ctrl-U (Esc in PowerShell) first: anything typed at that shell prompt goes away.
+        job = jobs.get(pane) if terminal.shell_name(jobs.get(pane)) else await self._shell_of(pane)
+        line = terminal.start_command(job, rec.get("cwd") or os.path.expanduser("~"),
+                                      terminal.command_line(job, sleeping.resume_argv(rec, message)))
+        if line is None or not await self.bridge.send_text(pane, line):
             return False, "its pane took no text"
 
         def fn(st):
@@ -1125,6 +1164,15 @@ class App:
                 else f"{s.get('name')} may fall asleep again when it waits.")
         self.flash(text)
         store.log("key: " + text)
+
+    async def _shell_of(self, pane):
+        """The shell a pane runs (its program, from pane_info), else the
+        platform's usual one: a pane that new_terminal just opened."""
+        try:
+            job = next((p[4] for p in await self.bridge.pane_info() if p[0] == pane), "")
+        except Exception:  # a bridge that cannot tell
+            job = ""
+        return job if terminal.shell_name(job) else terminal.DEFAULT_SHELL
 
     async def retry_wakeups(self, state):
         """Type a wake-up that could not be typed (a draft, an open question,
@@ -1232,7 +1280,7 @@ class App:
             # A background session (/bg) has no pane: attach it in a new window (a new herdr tab).
             claude = shutil.which("claude") or "claude"
             self.sel = None
-            await self.bridge.open_window(f"{claude} attach {job}")
+            await self.bridge.open_window([claude, "attach", job])
             return
         if not pane:
             self.flash(f"{s.get('name')}: no {self.bridge.label} pane found")
@@ -1243,7 +1291,7 @@ class App:
             self.answer_watch = None
         before = await self._dialog_snapshot(s) if self.cfg["return_after_answer"] else None
         if await self.bridge.go(pane, zoom=self.cfg["zoom"]) and before:
-            self.answer_watch = asyncio.ensure_future(
+            self.answer_watch = self._spawn(
                 self._guard("answer watch", self._return_after_answer(s, pane, *before)))
 
     async def deliver_ask(self, s, pane, rec):
@@ -1458,16 +1506,15 @@ class App:
         `mkdir -p <folder> && ` first; flags such as " --continue" after the
         command), give it the session profile (iTerm2), and go there. Only
         into a pane that is still at a bare shell; Ctrl-U first clears
-        anything typed at its prompt."""
+        anything typed at its prompt. PowerShell and cmd.exe get their own
+        syntax (terminal.start_command)."""
         term = await self._open_new(term)
         if not term:
             return
         info = {sid: (profile, job) for sid, _, profile, _, job in await self.bridge.pane_info()}
         profile, job = info.get(term["pane"], (None, None))
-        where = shlex.quote(path)
-        mkdir = f"mkdir -p {where} && " if create else ""
-        if (job or "").lstrip("-") not in SHELLS or not await self.bridge.send_text(
-                term["pane"], f"\x15{mkdir}cd {where} && {self.cfg['new_session_command']}{flags}\r"):
+        line = start_command(job, path, self.cfg["new_session_command"] + flags, create)
+        if line is None or not await self.bridge.send_text(term["pane"], line):
             self.flash(f"The terminal {term['tty']} is not at a shell prompt any more: nothing started.")
             return
         if self.bridge.profiles and profile == self.cfg["free_profile"]:
@@ -1620,7 +1667,7 @@ class App:
             self.flash("Rescore requested.")
         elif key not in self.scoring:
             self.scoring.add(key)
-            asyncio.ensure_future(self._score(item["s"]))
+            self._spawn(self._score(item["s"]))
             self.flash("Rescoring...")
 
     def restore_plan(self):
@@ -1731,7 +1778,7 @@ class App:
                 self._restore_answered()
                 self.mode = "main"
                 if p:
-                    asyncio.ensure_future(self._guard("restore", restore.run(self.bridge.conn, p[0], self.flash)))
+                    self._spawn(self._guard("restore", restore.run(self.bridge.conn, p[0], self.flash)))
             elif key == "n":
                 self._restore_answered()
                 self.mode = "main"
@@ -2383,6 +2430,17 @@ class App:
             except asyncio.TimeoutError:
                 pass
 
+    def _spawn(self, coro):
+        """asyncio.ensure_future, with the task kept until it ends. The loop
+        keeps only weak references to tasks, and asyncio's stream protocol
+        only a weak one to its reader: a task that waits for herdr's events
+        could be collected while it waited ("Task was destroyed but it is
+        pending!", every engine start on Windows, 2026-11-09)."""
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
     async def _guard(self, name, coro):
         try:
             await coro
@@ -2404,12 +2462,12 @@ class App:
 
     async def run_headless(self):
         store.ensure()
-        with open(pend.SERVICE_PID, "w") as f:
+        with open(pend.SERVICE_PID, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
         await self.bridge.start()
         store.log(f"service connected to {self.bridge.label} (pid {os.getpid()})")
-        asyncio.ensure_future(self._guard("terminal watch", self._watch_terminal()))
-        asyncio.ensure_future(self._guard("events", self.bridge.watch_events(self.poll_now.set)))
+        self._spawn(self._guard("terminal watch", self._watch_terminal()))
+        self._spawn(self._guard("events", self.bridge.watch_events(self.poll_now.set)))
         self._start_watch()
         await self.poll_loop()
 
@@ -2426,22 +2484,25 @@ class App:
     async def run(self):
         store.ensure()
         own = self.bridge.own_pane()
-        with open(TUI_FILE, "w") as f:
+        with open(TUI_FILE, "w", encoding="utf-8") as f:
             json.dump({"pid": os.getpid(), "session": own}, f)
         await self.bridge.start()
         self.focused = await self.bridge.has_focus(own)
-        asyncio.ensure_future(self._guard("focus watch", self.bridge.watch_focus(own, self._set_focused)))
-        asyncio.ensure_future(self._guard("events", self.bridge.watch_events(self.poll_now.set)))
+        self._spawn(self._guard("focus watch", self.bridge.watch_focus(own, self._set_focused)))
+        self._spawn(self._guard("events", self.bridge.watch_events(self.poll_now.set)))
         self._start_watch((store.DIR,))  # the service writes the scores there
         loop = asyncio.get_event_loop()
         if self.bridge.restores:
             self.prev_layout = await loop.run_in_executor(
                 None, lambda: restore.previous_layout(restore.read_history(), restore.iterm_run()))
         keyq = asyncio.Queue()
-        fd = sys.stdin.fileno()
-        loop.add_reader(fd, lambda: keyq.put_nowait(os.read(fd, 64).decode("utf-8", "ignore")))
-        asyncio.ensure_future(self.poll_loop())
-        asyncio.ensure_future(self.render_loop())
+        if system.WINDOWS:
+            threading.Thread(target=_read_keys_windows, args=(loop, keyq), daemon=True).start()
+        else:
+            fd = sys.stdin.fileno()
+            loop.add_reader(fd, lambda: keyq.put_nowait(os.read(fd, 64).decode("utf-8", "ignore")))
+        self._spawn(self.poll_loop())
+        self._spawn(self.render_loop())
         self._start_hotkeys()
         while True:
             data = await keyq.get()
@@ -2456,22 +2517,40 @@ async def show_focus(bridge):
     """Bring the open focus screen to the front, or open one."""
     pane = restore.focus_pane()
     if not (pane and await bridge.go(pane, zoom=False)):
-        await bridge.open_window(BIN)
+        await bridge.open_window([BIN])
+
+
+def _windows_console():
+    """Let the Windows console act on escape sequences (colors, cursor
+    moves, the alternate screen): ENABLE_VIRTUAL_TERMINAL_PROCESSING."""
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+    mode = ctypes.c_uint32()
+    if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)
 
 
 def main():
     kind = terminal.detect()
     if kind is None:
         sys.exit(terminal.NOT_RUNNING)
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
+    if system.WINDOWS:
+        _windows_console()
+        restore_tty = lambda: None  # noqa: E731  (msvcrt reads keys without a mode change)
+    else:
+        import termios
+        import tty as ttymod
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        ttymod.setcbreak(fd)
+        restore_tty = lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)  # noqa: E731
     sys.stdout.write("\033[?1049h\033[?25l\033]0;claude-focus\007\033[2J")
     try:
-        ttymod.setcbreak(fd)
         terminal.run(lambda bridge: App(bridge).run(), kind)
     except KeyboardInterrupt:
         pass
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        restore_tty()
         sys.stdout.write("\033[?25h\033[?1049l")
         sys.stdout.flush()
