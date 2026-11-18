@@ -63,6 +63,18 @@ class ClassifyTest(unittest.TestCase):
         # done: working, and the shells wake it when they end.
         self.assertEqual(sorted(i["s"]["sessionId"] for i in v["working"]), ["done", "unscored", "waits"])
 
+    def test_a_shell_session_whose_scorer_leans_to_nothing_keeps_working(self):
+        # an accounting session, 2026-11-18: it waited for its own release check;
+        # jev's main answer was "nothing needed" at 43 % (under NOTHING_P), its
+        # kind "action", and it sat in NEED YOU with "Nothing to do now".
+        unsure, sure = sess("unsure", status="shell"), sess("sure", status="shell")
+        v = self.classify([unsure, sure], {
+            "unsure": {"score": dict(score(unsure["statusSince"], 36, kind="action"), level=0, level_p=0.43)},
+            "sure": {"score": dict(score(sure["statusSince"], 60, kind="action"), level=2, level_p=0.6)},
+        })
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["sure"])
+        self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["unsure"])
+
     def test_a_report_leaves_need_you_once_the_user_has_seen_it(self):
         # 2026-10-22: Nejc read a session's answer, and it stayed under NEED YOU.
         # A report needs nothing more once seen; an action does: seeing is not doing.

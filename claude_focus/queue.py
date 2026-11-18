@@ -111,8 +111,11 @@ def shell_asks_user(state, s, e, sc):
     background server shows, try a dev server. The scorer has read that turn
     and did not say that nothing is needed, and the user has not marked it
     done or seen its report (then it is working again: the shells wake it
-    when they end)."""
-    return (s["status"] == "shell" and bool(sc) and not nothing_needed(sc)
+    when they end). Its own work goes on, so it needs the user only when the
+    scorer's main answer is not "nothing needed", however unsure: jev said
+    level 0 at 43 % with the kind "action", and the line read "Nothing to do
+    now; wait for Claude's check of the release" (2026-11-18)."""
+    return (s["status"] == "shell" and bool(sc) and not nothing_needed(sc) and sc.get("level") != 0
             and e.get("dismissed_stamp") != s["statusSince"] and not seen_report(state, s, sc))
 
 
