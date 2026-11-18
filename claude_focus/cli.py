@@ -111,7 +111,9 @@ focus app types a wake-up message into the session so it continues by itself.
 If {user} must also do something meanwhile (review and send a draft, sign,
 pay), add --needs "<what they must do>". The session then shows under YOUR
 TO-DOS with that request until they mark it done (d), and the wait still
-wakes it. Without --needs, a wait set before {user} saw the answer to their
+wakes it. A task for later ("upload the statements on Thursday morning")
+takes --needs-from "<HH:MM | +2h | YYYY-MM-DD HH:MM>": until then the
+session stays under PENDING, and the task comes at that time. Without --needs, a wait set before {user} saw the answer to their
 last message (in the turn that answers it, or in a later turn that a
 background task started) shows under YOUR TO-DOS as "Read its answer to
 your message" until they look at the session.
@@ -216,6 +218,8 @@ def cmd_pending(argv):
     ap.add_argument("--note", default="", help="what the session waits for")
     ap.add_argument("--needs", default="", help=store.say("what {user} must do meanwhile (the session "
                                                           "stays in their queue)"))
+    ap.add_argument("--needs-from", help=store.say("with --needs: from when {user} should do it (HH:MM, +2h, "
+                                                   "YYYY-MM-DD HH:MM); until then the session stays under PENDING"))
     ap.add_argument("--clear", action="store_true", help="end this session's wait")
     ap.add_argument("--show", action="store_true", help="show this session's wait")
     a = ap.parse_args(argv)
@@ -240,6 +244,14 @@ def cmd_pending(argv):
         if not when or when <= dt.datetime.now():
             ap.error(f"--until: cannot read a future time from {a.until!r}")
         until_ms = int(when.timestamp() * 1000)
+    needs_from = None
+    if a.needs_from:
+        if not a.needs:
+            ap.error("--needs-from goes with --needs: the task it puts off")
+        when = q.parse_when(a.needs_from, dt.datetime.now())
+        if not when or when <= dt.datetime.now():
+            ap.error(f"--needs-from: cannot read a future time from {a.needs_from!r}")
+        needs_from = int(when.timestamp() * 1000)
     every = max(1, a.every)
     if a.check and pend.try_check(a.check, sess.get("cwd")) == 0:
         sys.exit("claude-focus pending: the check succeeds already now (exit 0), so this wait would wake "
@@ -253,7 +265,7 @@ def cmd_pending(argv):
                                       sessions_mod.last_user_answer(sess.get("cwd"), sid))
         needs = pend.READ_ANSWER if why else ""
     auto = bool(why)
-    pend.set_pending(sess, until_ms, a.check, every, a.note, needs, needs_auto=auto)
+    pend.set_pending(sess, until_ms, a.check, every, a.note, needs, needs_auto=auto, needs_from=needs_from)
     parts = []
     if until_ms:
         parts.append(("at the latest at " if a.check else "at ") + pend.fmt_ms(until_ms))
@@ -265,7 +277,9 @@ def cmd_pending(argv):
               f"YOUR TO-DOS in their queue ({needs!r}) until they look at the session; then it leaves "
               "their queue. claude-focus wakes it " + " or ".join(parts) + ", with a message in its prompt.")
     elif a.needs:
-        print(f"Pending: {sess.get('name')} shows under YOUR TO-DOS in {user}'s queue with your "
+        when = (f"stays under PENDING until {pend.fmt_ms(needs_from)}, then shows under YOUR TO-DOS"
+                if needs_from else "shows under YOUR TO-DOS")
+        print(f"Pending: {sess.get('name')} {when} in {user}'s queue with your "
               f"request ({a.needs!r}) until they mark it done. claude-focus wakes it "
               + " or ".join(parts) + ", with a message in its prompt.")
     else:

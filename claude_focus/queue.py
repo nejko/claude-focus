@@ -185,14 +185,21 @@ def classify(sessions, state, now, cfg):
             needs = open_needs(p)
             until = e.get("snooze_until")
             snoozed = until and e.get("snooze_stamp") == stamp and now_ms < until
-            if needs and not snoozed:
+            # A task for later (pending --needs-from): it waits under PENDING
+            # until its time, as a snooze would ("upload the statements on
+            # Thursday morning" came under YOUR TO-DOS on Wednesday, 2026-11-18).
+            later = p.get("needs_from") if needs and (p.get("needs_from") or 0) > now_ms else None
+            if needs and not snoozed and not later:
                 item["needs"] = needs
                 item["eff"], item["base"], item["waited_h"] = effective(s, e, now, cfg)
                 out["todo"].append(item)
                 continue
-            if needs:  # snoozed: back at the snooze time, or when the wait wakes it
+            if needs and snoozed:  # back at the snooze time, or when the wait wakes it
                 item["wake"] = min(item["wake"], until)
                 item["why"] = e.get("snooze_note") or "snoozed"
+            elif later:  # back at its time, or when the wait wakes it
+                item["wake"] = min(item["wake"], later)
+                item["task_later"] = (later, needs)
             out["pending"].append(item)
             continue
         # The user's own answer (done, snooze) wins over an undelivered wake-up:

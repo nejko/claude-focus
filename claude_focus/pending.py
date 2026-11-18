@@ -97,12 +97,12 @@ def read_answer_reason(state, sess, answer):
     return None
 
 
-def set_pending(sess, until_ms, check, every_min, note, needs="", needs_auto=False):
+def set_pending(sess, until_ms, check, every_min, note, needs="", needs_auto=False, needs_from=None):
     record = {
         "set_at": int(time.time() * 1000), "pid": sess["pid"], "cwd": sess.get("cwd"),
         "name": sess.get("name"), "until": until_ms, "check": check,
         "every_min": every_min, "note": note, "needs": needs or None, "needs_done": False,
-        "needs_auto": needs_auto,
+        "needs_auto": needs_auto, "needs_from": needs_from,
         "armed_stamp": None, "last_check": None, "last_rc": None, "last_out": "",
     }
     store.update_state(lambda st: st.setdefault("pending", {}).__setitem__(sess["sessionId"], record))

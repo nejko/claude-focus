@@ -395,7 +395,10 @@ no wait is set and the session hears why: such a wait would wake it as soon
 as its turn ends, and again after every turn that sets it.
 
 With `--needs`, the session shows under YOUR TO-DOS with that request until
-you press d, and the wait still wakes it.
+you press d, and the wait still wakes it. A task for later takes
+`--needs-from` (`--needs "Upload the bank statements" --needs-from "2026-11-19
+07:30"`): until then the session stays under PENDING, with "your task from
+Thu 07:30" in its row, and at that time the task comes under YOUR TO-DOS.
 
 A wait set in a turn that answers your message gets the to-do "Read its
 answer to your message", so the answer does not go straight to PENDING

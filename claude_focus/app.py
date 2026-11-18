@@ -1841,6 +1841,9 @@ class App:
             snoozed = e.get("snooze_stamp") == s["statusSince"] and (e.get("snooze_until") or 0) > now_ms
             kind = "snoozed" if snoozed else "check" if p and p.get("check") else "wait" if p else "later"
             text = item.get("why", "")
+            if item.get("task_later"):  # pending --needs-from: the user's task comes at its time
+                at, task = item["task_later"]
+                text = f"your task from {fmt_when(at)}: {task}{dim}  ·  it waits for: {text}{R}"
         elif sec == "working":
             glyph, kind = (("◐", "scoring") if item.get("scoring")  # its turn ended; the score comes
                            else ("◌", "shells") if s["status"] == "shell" else ("●", "busy"))

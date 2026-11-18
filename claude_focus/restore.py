@@ -28,7 +28,7 @@ REARM_SECONDS = 90        # how long a restore waits for a resumed session to st
 # (-r, -c, -n, --session-id, -p ...) only say how that session started.
 KEEP_FLAGS = {"--dangerously-skip-permissions": 0, "--allow-dangerously-skip-permissions": 0,
               "--permission-mode": 1, "--model": 1, "--effort": 1, "--add-dir": 1}
-PENDING_KEYS = ("until", "check", "every_min", "note", "needs", "needs_done")
+PENDING_KEYS = ("until", "check", "every_min", "note", "needs", "needs_done", "needs_from")
 SAVE_VALID_MS = 30 * 60 * 1000  # a save for a restart counts when the run ends within 30 min
 AUTO_RESTORE_DELAY = 8          # seconds: let iTerm2 open its own first window first
 STOP_SECONDS = 30               # how long `reboot` waits for a working session to stop
@@ -480,7 +480,7 @@ async def _rearm(waits, note):
             if p:
                 w = p["pending"]
                 pend.set_pending(row, w.get("until"), w.get("check"), w.get("every_min") or 5, w.get("note") or "",
-                                 "" if w.get("needs_done") else w.get("needs") or "")
+                                 "" if w.get("needs_done") else w.get("needs") or "", needs_from=w.get("needs_from"))
                 note(f"wait set again for {label(p)}")
         if todo:
             await asyncio.sleep(2)

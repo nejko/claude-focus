@@ -157,10 +157,10 @@ class BackgroundNameTest(unittest.TestCase):
     def test_an_unnamed_background_session_gets_its_folder(self):
         bg = {"pid": 1, "sessionId": "71600eb0-8739", "status": "idle", "statusUpdatedAt": 1, "kind": "bg",
               "jobId": "71600eb0", "name": "71600eb0", "cwd": "/w/sellestial-cashflow"}
-        named = dict(bg, pid=2, sessionId="259bb86c-f4d9", jobId="259bb86c", name="NLB izpiske", nameSource="auto")
+        named = dict(bg, pid=2, sessionId="259bb86c-f4d9", jobId="259bb86c", name="bančne izpiske", nameSource="auto")
         term = {"pid": 3, "sessionId": "10ac89d4", "status": "idle", "statusUpdatedAt": 1, "name": "proposal-skill-2a",
                 "nameSource": "derived", "cwd": "/w/proposal-skill"}
-        self.assertEqual(self.names(bg, named, term), ["sellestial-cashflow-71", "NLB izpiske", "proposal-skill-2a"])
+        self.assertEqual(self.names(bg, named, term), ["sellestial-cashflow-71", "bančne izpiske", "proposal-skill-2a"])
 
 
 class ParkedTest(unittest.TestCase):
@@ -168,7 +168,7 @@ class ParkedTest(unittest.TestCase):
         parked = {"pid": 70177, "sessionId": "9b462866", "status": "busy", "statusUpdatedAt": 1,
                   "name": "sellestial-cashflow-40", "nameSource": "derived", "parkedJobId": "259bb86c", "cwd": "/w/c"}
         job = {"pid": 89533, "sessionId": "259bb86c-f4d9", "status": "idle", "statusUpdatedAt": 2, "kind": "bg",
-               "jobId": "259bb86c", "name": "NLB izpiske cache ažuriranje", "nameSource": "auto", "cwd": "/w/c"}
+               "jobId": "259bb86c", "name": "bančne izpiske cache ažuriranje", "nameSource": "auto", "cwd": "/w/c"}
         with mock.patch.object(sessions, "_from_files", return_value=[parked, job]):
             [row] = sessions.list_sessions()
         self.assertEqual((row["name"], row["parked_from"]), ("sellestial-cashflow-40", "9b462866"))

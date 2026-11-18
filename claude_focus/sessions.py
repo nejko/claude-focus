@@ -75,7 +75,7 @@ def list_sessions(use_cli=False):
     # process; its conversation goes on in a background job, which is the live
     # row. That row keeps the parked session's name and id (parked_from), so
     # its waits and questions follow it (App._follow_parked): on 2026-11-12
-    # sellestial-cashflow-40 became "NLB izpiske cache ažuriranje", Claude
+    # sellestial-cashflow-40 became "bančne izpiske cache ažuriranje", Claude
     # Code's title of its first prompt, and its wait for 09:00 stayed behind.
     parked = {r["parkedJobId"]: r for r in rows if r.get("parkedJobId") and r.get("sessionId")}
     for r in rows:
