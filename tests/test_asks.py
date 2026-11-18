@@ -160,7 +160,8 @@ class BackgroundWakeTest(unittest.TestCase):
                                send_text=mock.AsyncMock(return_value=True))
         s = {"key": "k", "sessionId": "259bb86c-f4d9", "pid": 89533, "name": "sellestial-cashflow-40",
              "status": "idle", "statusSince": 5, "jobId": "259bb86c", "kind": "bg", "cwd": "/w/sellestial-cashflow"}
-        asyncio.run(app.fire(s, {"note": "TKDIS it's due", "until": 1}, "time"))
+        with mock.patch.object(appmod.terminal, "DEFAULT_SHELL", "sh"):  # a new pane: the platform's shell
+            asyncio.run(app.fire(s, {"note": "TKDIS it's due", "until": 1}, "time"))
         pane, line = app.bridge.send_text.await_args.args
         self.assertEqual(pane, "pnew")
         self.assertTrue(line.startswith("\x15cd /w/sellestial-cashflow && "))  # its folder: no trust question
@@ -168,6 +169,20 @@ class BackgroundWakeTest(unittest.TestCase):
         self.assertIn("TKDIS it'\"'\"'s due", line)  # quoted for the shell
         self.assertNotIn("dangerously", line)  # such a flag makes Claude Code refuse a running background session
         self.assertTrue(store.load_state()["sessions"]["k"]["woke"]["delivered"])
+
+    def test_powershell_gets_its_own_syntax(self):
+        """Windows: no `&&` in Windows PowerShell 5.1, and a quoted path alone is only a string."""
+        app = appmod.App(None)
+        app.bridge = mock.Mock(pane_of=lambda s: None, label="herdr", new_terminal=mock.AsyncMock(return_value="w1:p9"),
+                               send_text=mock.AsyncMock(return_value=True),
+                               pane_info=mock.AsyncMock(return_value=[("w1:p9", "api:2", None, "C:\\x", "powershell")]))
+        s = {"key": "k2", "sessionId": "259bb86c-f4d9", "pid": 1, "name": "cashflow", "status": "idle",
+             "statusSince": 5, "jobId": "259bb86c", "kind": "bg", "cwd": "C:\\Users\\ana\\cashflow"}
+        asyncio.run(app.fire(s, {"note": "it's due", "until": 1}, "time"))
+        _, line = app.bridge.send_text.await_args.args
+        self.assertTrue(line.startswith("\x1bSet-Location -LiteralPath 'C:\\Users\\ana\\cashflow'; if ($?) { & "))
+        self.assertIn("'--resume' '259bb86c-f4d9' '", line)
+        self.assertIn("it''s due", line)  # PowerShell doubles a quote in a quoted string
 
 
 if __name__ == "__main__":

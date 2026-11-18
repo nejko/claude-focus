@@ -91,11 +91,17 @@ def resume_line(rec, message=None):
     its command (restore.keep_flags) and the model and effort of its last
     turn, which /model and /effort may have changed since it started.
     Another model would read nothing from the prompt cache."""
-    cmd = " ".join(["claude", *map(shlex.quote, resume_flags(rec)), "--resume", rec["sessionId"]])
-    if message:  # `claude --resume <id> "<prompt>"` sends it as the first message
-        cmd += " " + shlex.quote(" ".join(message.split()))
+    cmd = " ".join(shlex.quote(a) for a in resume_argv(rec, message))
     where = f"cd {shlex.quote(rec['cwd'])} && " if rec.get("cwd") else ""
     return where + cmd
+
+
+def resume_argv(rec, message=None):
+    """The resume command as words, for terminal.command_line, which quotes
+    them for the pane's shell (PowerShell on Windows). `claude --resume <id>
+    "<prompt>"` sends the prompt as the first message."""
+    argv = ["claude", *resume_flags(rec), "--resume", rec["sessionId"]]
+    return argv + [" ".join(message.split())] if message else argv
 
 
 def resume_flags(rec):

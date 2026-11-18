@@ -2,12 +2,11 @@
 prints the queue once (it scores sessions that have no fresh score first)."""
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
 
-from . import store, terminal
+from . import store, system, terminal
 
 
 def print_queue(app):
@@ -441,6 +440,11 @@ def lasting(path):
 
 
 def cmd_install_daemon():
+    if system.WINDOWS:
+        from . import winservice
+        winservice.install()
+        print(f"Installed and started {winservice.LABEL}. Log: {winservice.LOG}")
+        return
     import plistlib
 
     store.ensure()
@@ -488,6 +492,11 @@ def _stop_service(domain, seconds=10):
 
 
 def cmd_uninstall_daemon():
+    if system.WINDOWS:
+        from . import winservice
+        winservice.uninstall()
+        print(f"Stopped and removed {winservice.LABEL}.")
+        return
     _stop_service(f"gui/{os.getuid()}")
     if os.path.exists(PLIST):
         os.remove(PLIST)
@@ -502,6 +511,10 @@ def cmd_service_status():
     if newer:
         print(f"claude-focus {newer} is out: claude-focus update")
     print(f"terminal: {terminal.describe(terminal.detect())}")
+    if system.WINDOWS:
+        from . import winservice
+        print("\n".join(winservice.status()))
+        return
     r = _launchctl("print", f"gui/{os.getuid()}/{LABEL}")
     if r.returncode != 0:
         print("Service not installed.")
@@ -526,10 +539,13 @@ def cmd_search(query):
         print(f"{h['label']}  ({short_path(h['cwd'])}, {ago(h['last_at'])})")
         if h["snippet"]:
             print("    " + h["snippet"].replace("\x01", "").replace("\x02", "")[:160])
-        print(f"    cd {shlex.quote(h['cwd'])} && claude --resume {h['session']}")
+        shell = "powershell" if system.WINDOWS else "zsh"
+        print("    " + terminal.start_command(shell, h["cwd"], terminal.command_line(
+            shell, ["claude", "--resume", h["session"]])).strip("\x15\x1b\r"))
 
 
 def main():
+    system.utf8_stdio()
     args = sys.argv[1:]
     if not args:
         from .app import main as tui
@@ -554,7 +570,11 @@ def main():
     elif args[0] == "reboot":
         cmd_reboot(args[1:])
     elif args[0] == "daemon":
-        cmd_daemon()
+        if system.WINDOWS and args[1:] != ["--run"]:
+            from . import winservice
+            winservice.supervise()  # the Run key starts this; it runs `daemon --run`
+        else:
+            cmd_daemon()
     elif args[0] == "install-daemon":
         cmd_install_daemon()
     elif args[0] == "uninstall-daemon":
@@ -567,11 +587,23 @@ def main():
     elif args[0] == "index" and len(args) == 1:
         from . import history
         history.run()
-    elif args[0] == "update" and len(args) == 1:
+    elif args[0] == "update" and len(args) == 1 and not system.WINDOWS:
         from . import update
         ok, text = update.run()
         print(text)
         sys.exit(0 if ok else 1)
+    elif args[0] == "update" and args[1:] in ([], ["--detached"]):
+        # What auto_update does, now: the focus screen quits, the install runs in
+        # a script of its own, which starts the service again, and the service
+        # opens the focus screen again. Always so on Windows, where uv cannot
+        # replace the files of a running claude-focus.
+        from . import update
+        kind = update.install_kind()
+        if not update.commands(kind):
+            sys.exit(f"claude-focus update: a {kind} install does not update itself")
+        update.update_detached(kind, update.close_focus_screen())
+        print(f"The update runs in the background (about a minute); its output goes to {update.LOG}. "
+              "The focus screen opens again by itself.")
     elif args[0] == "search" and len(args) > 1:
         cmd_search(" ".join(args[1:]))
     elif args[0] == "setup" and set(args[1:]) <= {"--yes", "--dry-run"}:
@@ -582,6 +614,6 @@ def main():
         setup.uninstall(purge="--purge" in args)
     else:
         print("usage: claude-focus [setup [--yes] [--dry-run] | uninstall [--purge] | list | go | show | "
-              "pending --help | ask --help | search <words> | index | update | restore [--dry-run] | reboot [--dry-run] | cost | "
+              "pending --help | ask --help | search <words> | index | update [--detached] | restore [--dry-run] | reboot [--dry-run] | cost | "
               "status | install-daemon | uninstall-daemon | --version]")
         sys.exit(2)

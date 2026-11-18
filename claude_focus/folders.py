@@ -8,8 +8,8 @@ import os
 import re
 import stat
 
-CLAUDE_JSON = os.path.expanduser("~/.claude.json")
-TRANSCRIPTS = os.path.expanduser("~/.claude/projects")
+CLAUDE_JSON = os.path.normpath(os.path.expanduser("~/.claude.json"))
+TRANSCRIPTS = os.path.normpath(os.path.expanduser("~/.claude/projects"))
 TEMP = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 
 
@@ -51,7 +51,7 @@ def candidates(roots, claude_json=CLAUDE_JSON, transcripts=TRANSCRIPTS, skip=TEM
     when is the folder's own time (Claude Code deletes old transcripts).
     Folders that are gone, and temporary ones, are left out."""
     try:
-        with open(claude_json) as f:
+        with open(claude_json, encoding="utf-8") as f:
             paths = list(json.load(f).get("projects") or {})
     except (OSError, ValueError, AttributeError):
         paths = []
