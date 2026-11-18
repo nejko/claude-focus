@@ -587,23 +587,23 @@ def main():
     elif args[0] == "index" and len(args) == 1:
         from . import history
         history.run()
-    elif args[0] == "update" and len(args) == 1:
+    elif args[0] == "update" and len(args) == 1 and not system.WINDOWS:
         from . import update
         ok, text = update.run()
         print(text)
         sys.exit(0 if ok else 1)
-    elif args[0] == "update" and args[1:] == ["--detached"]:
-        # What auto_update does, now: the install runs in a script of its own,
-        # which also starts the service again (a test of the automatic update).
+    elif args[0] == "update" and args[1:] in ([], ["--detached"]):
+        # What auto_update does, now: the focus screen quits, the install runs in
+        # a script of its own, which starts the service again, and the service
+        # opens the focus screen again. Always so on Windows, where uv cannot
+        # replace the files of a running claude-focus.
         from . import update
         kind = update.install_kind()
         if not update.commands(kind):
             sys.exit(f"claude-focus update: a {kind} install does not update itself")
-        update.spawn(kind)
-        if system.WINDOWS:
-            from . import winservice
-            winservice.stop()  # its files are replaced; the script's setup --yes starts it again
-        print(f"The update runs in the background; its output goes to {update.LOG}.")
+        update.update_detached(kind, update.close_focus_screen())
+        print(f"The update runs in the background (about a minute); its output goes to {update.LOG}. "
+              "The focus screen opens again by itself.")
     elif args[0] == "search" and len(args) > 1:
         cmd_search(" ".join(args[1:]))
     elif args[0] == "setup" and set(args[1:]) <= {"--yes", "--dry-run"}:

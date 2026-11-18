@@ -827,8 +827,14 @@ background service is not.
   every few seconds.
 
 **Upgrade.** Windows does not let uv replace a program that is running.
-Stop claude-focus first; an upgrade that fails halfway leaves the tool
-without its code, and `claude-focus` then fails with "No module named
+So `U` on the focus screen, `claude-focus update` and `"auto_update"` all
+work the same way there: the focus screen quits, the service stops, a
+script of its own installs the new version and runs `claude-focus setup
+--yes`, and the new service opens the focus screen again in its pane,
+about a minute later (the log: `~\.claude-focus\update.log`). Tested from
+one build to the next on Windows 11 with herdr 0.9.5. By hand, stop
+claude-focus first; an upgrade that fails halfway leaves the tool without
+its code, and `claude-focus` then fails with "No module named
 claude_focus".
 
 ```powershell

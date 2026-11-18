@@ -142,6 +142,23 @@ class EngineTest(unittest.TestCase):
             s.focus_window("herdr", True, {})
         opened.assert_not_called()
 
+    def test_u_on_windows_installs_in_the_background_and_quits(self):
+        self.app.update_v = "9.0.0"
+        self.app.bridge.own_pane = lambda: "w1:p3"
+        with mock.patch.object(appmod, "system", mock.Mock(WINDOWS=True)), \
+                mock.patch.object(appmod.update, "update_detached") as detached:
+            with self.assertRaises(SystemExit):  # this screen quits; the new service opens it again
+                asyncio.run(self.app.run_update())
+        detached.assert_called_once_with("uv", "w1:p3")
+
+    def test_update_detached_keeps_the_pane_and_stops_the_service_on_windows(self):
+        with mock.patch.object(update, "system", mock.Mock(WINDOWS=True)), \
+                mock.patch("claude_focus.winservice.stop") as stop:
+            update.update_detached("uv", "w1:p3")
+        self.spawn.assert_called_once_with("uv")
+        stop.assert_called_once()
+        self.assertEqual(store.load_state()["update"]["relaunch"]["pane"], "w1:p3")
+
     def test_the_new_engine_opens_the_focus_screen_again(self):
         store.update_state(lambda st: st.__setitem__("update", {"relaunch": {"pane": "w1:p3",
                                                                              "at": int(time.time() * 1000)}}))

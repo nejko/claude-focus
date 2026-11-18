@@ -72,6 +72,7 @@ SETTINGS = [
     ("ask_model", ["claude-haiku-5-5", ""], "with jev: the model that writes the one-line request"),
     ("history_model", ["claude-haiku-5-5", ""], "the model that describes past sessions for the search"),
     ("check_updates", bool, "look on PyPI once a day for a new version"),
+    ("auto_update", bool, "install a new version by itself: at night or after logon, never while a session works"),
     ("claude_md_notice", bool, "tell a session when ~/.claude/CLAUDE.md changed"),
     ("wake_check_output", bool, "put a check's output into its wake-up message"),
     ("sleep_after_min", [0, 10, 30, 60], "end a PENDING or FREE session after this many idle minutes to free "
@@ -486,6 +487,15 @@ class App:
         if not self.update_v:
             self.flash(f"claude-focus {__version__} is the newest version.")
             return
+        if system.WINDOWS:
+            # uv cannot replace the files of this running program: the install runs
+            # in a script of its own, and the new service opens this screen again here.
+            if not update.commands(self.install):
+                self.flash("This copy does not update itself: upgrade it the way you installed it.", 12)
+                return
+            update.update_detached(self.install, self.bridge.own_pane())
+            store.log(f"update: U, installing {self.update_v} in the background")
+            raise SystemExit(f"Updating claude-focus to {self.update_v}: this screen opens again in about a minute.")
         self.flash(f"Updating claude-focus to {self.update_v}…", 600)
         ok, text = await asyncio.get_event_loop().run_in_executor(
             None, lambda: update.run(say=lambda t: store.log("update: " + t)))

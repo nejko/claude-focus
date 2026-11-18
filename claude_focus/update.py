@@ -225,3 +225,45 @@ def relaunch_due(state, now_ms=None):
     if rec and rec.get("pane") and now_ms - (rec.get("at") or 0) < RELAUNCH_WITHIN_S * 1000:
         return rec["pane"]
     return None
+
+
+def close_focus_screen(timeout=5.0):
+    """Ask an open focus screen to quit (Esc, then q) through herdr's API, for
+    a command line that has no bridge (claude-focus update on Windows). Its
+    pane once it quit, else None (none open, or not in herdr)."""
+    import json as _json
+    try:
+        with open(os.path.join(store.DIR, "tui.json"), encoding="utf-8") as f:
+            tui = _json.load(f)
+        pid, pane = tui.get("pid"), tui.get("session")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not pid or not pane or not system.pid_alive(pid):
+        return None
+    from . import herdr
+    try:
+        path = herdr.socket_path()
+        for key in ("\x1b", "q"):
+            herdr.request_now(path, "pane.send_text", {"pane_id": pane, "text": key})
+            time.sleep(0.4)
+    except Exception:  # not in herdr, or herdr does not answer
+        return None
+    end = time.time() + timeout
+    while system.pid_alive(pid) and time.time() < end:
+        time.sleep(0.2)
+    return pane
+
+
+def update_detached(kind, relaunch_pane=None):
+    """Install in a script of its own (spawn), as auto_update does, and on
+    Windows stop the service, whose files the install replaces; the script's
+    setup --yes starts it again, and the new service opens the focus screen
+    again in relaunch_pane."""
+    if relaunch_pane:
+        now_ms = int(time.time() * 1000)
+        store.update_state(lambda st: st.setdefault("update", {}).__setitem__(
+            "relaunch", {"pane": relaunch_pane, "at": now_ms}))
+    spawn(kind)
+    if system.WINDOWS:
+        from . import winservice
+        winservice.stop()
