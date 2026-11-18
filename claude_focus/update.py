@@ -29,11 +29,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def install_kind(here=HERE):
     """"checkout" (a git checkout: never updated), "brew", "uv", "pipx", or
     "pip" (another install, which the user upgrades by hand)."""
-    if os.path.exists(os.path.join(os.path.dirname(here), ".git")):
+    parent = os.path.dirname(here)
+    if parent and os.path.exists(os.path.join(parent, ".git")):
         return "checkout"
-    for kind, mark in (("brew", "/Cellar/claude-focus/"), ("uv", "/uv/tools/claude-focus/"),
+    path = here.replace("\\", "/").lower()  # Windows: C:\Users\a\AppData\Roaming\uv\tools\claude-focus\...
+    for kind, mark in (("brew", "/cellar/claude-focus/"), ("uv", "/uv/tools/claude-focus/"),
                        ("pipx", "/pipx/venvs/claude-focus/")):
-        if mark in here:
+        if mark in path:
             return kind
     return "pip"
 

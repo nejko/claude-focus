@@ -1,5 +1,6 @@
 """A new release: how this copy was installed, when PyPI is asked, what the
 focus screen offers, and what U runs."""
+import os
 import subprocess
 import unittest
 from unittest import mock
@@ -11,8 +12,11 @@ from claude_focus import store, update  # noqa: E402
 
 class KindTest(unittest.TestCase):
     def test_install_kinds(self):
-        self.assertEqual(update.install_kind(), "checkout")  # these tests run in the git checkout
+        if os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(update.HERE)), ".git")):
+            self.assertEqual(update.install_kind(), "checkout")  # these tests run in the git checkout
         for path, kind in (
+                ("C:\\Users\\ana\\AppData\\Roaming\\uv\\tools\\claude-focus\\Lib\\site-packages\\claude_focus",
+                 "uv"),
                 ("/opt/homebrew/Cellar/claude-focus/0.1.5/libexec/lib/python3.15/site-packages/claude_focus", "brew"),
                 ("/Users/a/.local/share/uv/tools/claude-focus/lib/python3.12/site-packages/claude_focus", "uv"),
                 ("/Users/a/.local/pipx/venvs/claude-focus/lib/python3.12/site-packages/claude_focus", "pipx"),

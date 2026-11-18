@@ -181,9 +181,9 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.search('"" * ( ^'), [])
 
     def test_one_run_at_a_time(self):
-        import fcntl
+        from claude_focus import system
         with open(self.db + ".lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            system.lock(lock)
             self.assertEqual(self.sync(), 0)  # another run holds the lock: nothing read
         self.assertEqual(self.sync(), 1)
 
