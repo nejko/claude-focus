@@ -285,6 +285,8 @@ class App:
         self.update_v = None      # a newer version on PyPI that U installs (update.available)
         self.update_checking = False
         self.install = update.install_kind()  # how this copy was installed; a checkout is never updated
+        self.started = time.time()  # when this process started: auto_update may run right after a logon
+        self.relaunched = False     # the focus screen was opened again after an automatic update
         self.cfg_mtime = store.config_mtime()  # of the config that self.cfg was read from (poll reads it again)
         self.set_sel, self.set_edit = 0, False  # the settings screen (i): its selected row, typing a value
         self.query = ""           # what the user types after / (mode "find"): marked in every row
@@ -343,6 +345,8 @@ class App:
                 self.update_checking = True
                 asyncio.ensure_future(self._update_check())
             self._reset_skips(state)
+            await self._relaunch_focus(state)
+            await self._auto_update(state)
             self._take_rescore_requests(state)
             await self.retry_wakeups(state)
             if self.bridge.restores:
@@ -410,6 +414,72 @@ class App:
             store.log(f"update check error: {ex!r}")
         finally:
             self.update_checking = False
+
+    async def _auto_update(self, state):
+        """Config "auto_update": install a new version by itself (update.auto_due):
+        close the focus screen, start the update script detached (update.spawn),
+        and on Windows end this engine and its supervisor, whose files the
+        install replaces. setup --yes in the script starts the new service,
+        which opens the focus screen again (_relaunch_focus)."""
+        if not self.cfg.get("auto_update") or not self.update_v or not self.headless:
+            return  # only the service: a focus window that is the engine for a while never installs
+        busy = any(s["status"] == "busy" for s in self.live)
+        if not update.auto_due(state, self.update_v, self.install, busy, dt.datetime.now().hour,
+                               time.time() - self.started):
+            return
+        v, now_ms = self.update_v, int(time.time() * 1000)
+        pane = await self._close_focus_screen()
+
+        def fn(st):
+            rec = st.setdefault("update", {})
+            rec.update(auto_version=v, auto_at=now_ms)
+            if pane:
+                rec["relaunch"] = {"pane": pane, "at": now_ms}
+        store.update_state(fn)
+        store.log(f"update: installing {v} by itself (auto_update, {self.install})")
+        update.spawn(self.install)
+        if system.WINDOWS:
+            from . import winservice
+            winservice.stop_supervisor()
+            raise SystemExit("automatic update: the update script installs the new version and starts the service")
+
+    async def _close_focus_screen(self):
+        """Quit an open focus screen (Esc, then q, as the user would), so the
+        update can replace its program. Its pane, or None."""
+        try:
+            with open(TUI_FILE, encoding="utf-8") as f:
+                tui = json.load(f)
+        except (OSError, ValueError):
+            return None
+        pid, pane = tui.get("pid"), tui.get("session")
+        if not pane or not pid or not system.pid_alive(pid) or pid == os.getpid():
+            return None
+        await self.bridge.send_text(pane, "\x1b")
+        await asyncio.sleep(0.4)
+        await self.bridge.send_text(pane, "q")
+        for _ in range(25):
+            if not system.pid_alive(pid):
+                break
+            await asyncio.sleep(0.2)
+        return pane
+
+    async def _relaunch_focus(self, state):
+        """After an automatic update: open the focus screen again in the pane it
+        ran in, once, if that pane is at a shell."""
+        if self.relaunched:
+            return
+        self.relaunched = True
+        pane = update.relaunch_due(state)
+        if not pane:
+            return
+        store.update_state(lambda st: (st.get("update") or {}).pop("relaunch", None))
+        try:
+            job = next((p[4] for p in await self.bridge.pane_info() if p[0] == pane), "")
+        except Exception:
+            return
+        line = terminal.start_command(job, os.path.expanduser("~"), "claude-focus")
+        if line and await self.bridge.send_text(pane, line):
+            store.log(f"update: claude-focus {__version__} runs; the focus screen opened again")
 
     async def run_update(self):
         """U: install the new version (update.run), then say what to do."""

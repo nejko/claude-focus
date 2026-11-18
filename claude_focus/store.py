@@ -53,6 +53,7 @@ DEFAULT_CONFIG = {
     "sleep_after_min": 0,               # end a PENDING or FREE session idle this long to free memory, resume it when needed (0 = off)
     "sleep_sections": ["pending", "free"],  # the sections whose sessions may fall asleep (sleep.py)
     "sleep_wake_on_visit": True,        # going to an asleep session's pane resumes it there
+    "auto_update": False,               # install a new version by itself: at night or after logon, never while a session works
     "tab_names": True,                  # herdr: a tab that n opens gets a number, then a name from its first prompt
 }
 
@@ -76,8 +77,11 @@ def locked():
 
 
 def _read(path, default):
+    """JSON from a file, also with a byte order mark: Notepad and Windows
+    PowerShell 5.1 (Set-Content -Encoding UTF8) write one, and json then
+    refused the whole config.json, so every setting fell back to its default."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             return json.load(f)
     except (OSError, ValueError):
         return default

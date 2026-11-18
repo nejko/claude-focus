@@ -96,6 +96,23 @@ def supervisor_pid():
     return _pid(SUPERVISOR_PID)
 
 
+def stop_supervisor():
+    """Stop only the supervisor, so that it does not start the engine again:
+    the engine ends by itself (an automatic update, update.spawn)."""
+    import psutil
+    pid = supervisor_pid()
+    if not pid:
+        return
+    try:
+        p = psutil.Process(pid)
+        p.terminate()
+        p.wait(STOP_WAIT)
+    except psutil.TimeoutExpired:
+        p.kill()
+    except psutil.Error:
+        pass
+
+
 def stop():
     """Stop the supervisor and the engine (also an engine whose supervisor died)."""
     import psutil

@@ -592,6 +592,18 @@ def main():
         ok, text = update.run()
         print(text)
         sys.exit(0 if ok else 1)
+    elif args[0] == "update" and args[1:] == ["--detached"]:
+        # What auto_update does, now: the install runs in a script of its own,
+        # which also starts the service again (a test of the automatic update).
+        from . import update
+        kind = update.install_kind()
+        if not update.commands(kind):
+            sys.exit(f"claude-focus update: a {kind} install does not update itself")
+        update.spawn(kind)
+        if system.WINDOWS:
+            from . import winservice
+            winservice.stop()  # its files are replaced; the script's setup --yes starts it again
+        print(f"The update runs in the background; its output goes to {update.LOG}.")
     elif args[0] == "search" and len(args) > 1:
         cmd_search(" ".join(args[1:]))
     elif args[0] == "setup" and set(args[1:]) <= {"--yes", "--dry-run"}:
@@ -602,6 +614,6 @@ def main():
         setup.uninstall(purge="--purge" in args)
     else:
         print("usage: claude-focus [setup [--yes] [--dry-run] | uninstall [--purge] | list | go | show | "
-              "pending --help | ask --help | search <words> | index | update | restore [--dry-run] | reboot [--dry-run] | cost | "
+              "pending --help | ask --help | search <words> | index | update [--detached] | restore [--dry-run] | reboot [--dry-run] | cost | "
               "status | install-daemon | uninstall-daemon | --version]")
         sys.exit(2)

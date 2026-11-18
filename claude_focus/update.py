@@ -1,16 +1,21 @@
 """A new release of claude-focus: the engine looks on PyPI once a day
 (CHECK_HOURS), the focus screen says when one is out, and U (or
 `claude-focus update`) installs it the way this copy was installed, then
-runs setup, which restarts the service on the new code. Nothing updates by
-itself (the user's choice, 2026-11-10), and a copy that runs from a git
-checkout is never offered one: its owner pulls."""
+runs setup, which restarts the service on the new code. By default nothing
+updates by itself (the user's choice, 2026-11-10); with config
+"auto_update" the engine installs a new version by itself (auto_due,
+start_auto), at night or right after it started, never while a session
+works. A copy that runs from a git checkout is never offered one: its
+owner pulls."""
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import time
 import urllib.request
 
-from . import __version__, store
+from . import __version__, store, system
 
 PYPI = "https://pypi.org/pypi/claude-focus/json"
 CHECK_HOURS = 24
@@ -24,6 +29,22 @@ COMMANDS = {
     "pipx": [["pipx", "upgrade", "claude-focus"]],
 }
 HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = os.path.join(store.DIR, "update.log")
+AUTO_HOURS = (1, 5)        # local hours [from, to) in which auto_update installs
+AUTO_AFTER_START_S = 900   # ... or within this long after the engine started (a PC that is off at night)
+AUTO_RETRY_H = 6           # a failed automatic update is tried again after this long
+RELAUNCH_WITHIN_S = 900    # the new engine opens the focus screen again if the update was this recent
+# A test install can come from elsewhere: a wheel file, or a git URL.
+SOURCE_ENV = "CLAUDE_FOCUS_UPDATE_FROM"
+
+
+def commands(kind):
+    """The update commands of this kind of install (COMMANDS); with
+    $CLAUDE_FOCUS_UPDATE_FROM, uv installs from there (a test)."""
+    source = os.environ.get(SOURCE_ENV)
+    if kind == "uv" and source:
+        return [["uv", "tool", "install", "--force", source]]
+    return COMMANDS.get(kind)
 
 
 def install_kind(here=HERE):
@@ -99,7 +120,7 @@ def run(kind=None, setup=True, say=print):
     """Upgrade with the command of this install, then `claude-focus setup
     --yes`, which restarts the service on the new code. Returns (ok, text)."""
     kind = kind or install_kind()
-    cmds = COMMANDS.get(kind)
+    cmds = commands(kind)
     if not cmds:
         return False, ("this copy runs from a git checkout: pull it" if kind == "checkout"
                        else "upgrade it the way you installed it, for example pip install -U claude-focus")
@@ -125,3 +146,74 @@ def run(kind=None, setup=True, say=print):
         if s.returncode:
             return False, f"setup failed: {(s.stderr or s.stdout).strip()[-200:]}"
     return True, "updated: press q and open claude-focus again for the new version"
+
+
+# ---- automatic updates (config "auto_update") --------------------------------
+
+def auto_due(state, v, kind, busy, hour, engine_age_s, now_ms=None):
+    """True when the engine should install version v by itself now: it is
+    newer, this kind of install can update itself, no session works, and it
+    is night (AUTO_HOURS) or the engine has only just started (a laptop that
+    is off at night updates after the next logon). A try for the same
+    version waits AUTO_RETRY_H."""
+    if not v or not newer(v) or not commands(kind) or busy:
+        return False
+    tried = state.get("update") or {}
+    now_ms = now_ms or time.time() * 1000
+    if tried.get("auto_version") == v and now_ms - (tried.get("auto_at") or 0) < AUTO_RETRY_H * 3.6e6:
+        return False
+    return AUTO_HOURS[0] <= hour < AUTO_HOURS[1] or engine_age_s < AUTO_AFTER_START_S
+
+
+def script(kind, setup_cmd):
+    """The commands that install the new version and run setup, as one
+    script for a shell outside this Python: on Windows the install replaces
+    the whole environment that this process runs from, which Windows refuses
+    while a program in it runs (PowerShell, three tries). Elsewhere sh."""
+    cmds = [[shutil.which(c[0]) or c[0], *c[1:]] for c in commands(kind)]
+    if system.WINDOWS:
+        q = lambda a: "'" + str(a).replace("'", "''") + "'"  # noqa: E731
+        steps = "; ".join(
+            "$ok = $false; for ($i = 0; $i -lt 3 -and -not $ok; $i++) { Start-Sleep 5; & "
+            + " ".join(q(a) for a in c) + "; $ok = ($LASTEXITCODE -eq 0) }; if (-not $ok) { exit 1 }"
+            for c in cmds)
+        # Out-File -Encoding utf8: Windows PowerShell 5.1 writes *>> in UTF-16, which mixed the log's encodings.
+        return (f"& {{ {steps}; & {' '.join(q(a) for a in setup_cmd)} }} *>&1 | "
+                f"Out-File -FilePath {q(LOG)} -Append -Encoding utf8")
+    run = " && ".join(" ".join(shlex.quote(a) for a in c) for c in cmds)
+    return f"( sleep 3 && {run} && {' '.join(shlex.quote(a) for a in setup_cmd)} ) >> {shlex.quote(LOG)} 2>&1"
+
+
+def spawn(kind):
+    """Start the update script detached from this process, so that it
+    outlives the service, which it restarts (setup --yes)."""
+    setup_cmd = [shutil.which("claude-focus") or "claude-focus", "setup", "--yes"]
+    store.ensure()
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} automatic update from {__version__} ({kind})\n")
+    text = script(kind, setup_cmd)
+    if system.WINDOWS:
+        flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                 | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
+        argv = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", text]
+        try:
+            subprocess.Popen(argv, creationflags=flags, close_fds=True, cwd=store.DIR,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:  # breakaway refused
+            subprocess.Popen(argv, creationflags=flags & ~getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0),
+                             close_fds=True, cwd=store.DIR, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(["/bin/sh", "-c", text], start_new_session=True, close_fds=True, cwd=store.DIR,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return text
+
+
+def relaunch_due(state, now_ms=None):
+    """The pane where the focus screen ran before an automatic update, when
+    the new engine should open it there again; else None."""
+    rec = (state.get("update") or {}).get("relaunch")
+    now_ms = now_ms or time.time() * 1000
+    if rec and rec.get("pane") and now_ms - (rec.get("at") or 0) < RELAUNCH_WITHIN_S * 1000:
+        return rec["pane"]
+    return None

@@ -144,13 +144,23 @@ the focus screen says so under its title, and `U` installs it the way you
 installed claude-focus (`brew update` and `brew upgrade claude-focus`, `uv tool install
 claude-focus@latest` or `pipx upgrade claude-focus`), then runs `claude-focus setup
 --yes`, which restarts the service on the new code; quit the focus screen
-(`q`) and open it again for the new version there too. Nothing updates by
-itself. `claude-focus update` does the same from a terminal, and
+(`q`) and open it again for the new version there too. `claude-focus update` does the same from a terminal, and
 `claude-focus status` says which version runs and whether a newer one is
 out. The Homebrew formula follows a PyPI release a little later; until it
 does, `U` says that brew has nothing newer yet. A copy that runs from a git
 checkout is never offered an update. `"check_updates": false` turns the
 daily look off.
+
+With `"auto_update": true` (off by default), the service installs a new
+version by itself: between 01:00 and 05:00, or within 15 minutes after it
+started (a laptop that is off at night updates after the next logon), and
+never while a session works. It closes the focus screen (Esc, then q),
+starts the install in a script of its own (on Windows the install replaces
+the files that the service and the focus screen run from, which Windows
+does not allow while they run), and that script runs `claude-focus setup
+--yes`; the new service opens the focus screen again in the same pane. The
+script writes to `~/.claude-focus/update.log`. A failed try is repeated
+after 6 hours. `claude-focus update --detached` does the same at once.
 
 By hand: `brew upgrade claude-focus && claude-focus setup`, or with uv
 `uv tool upgrade claude-focus && claude-focus setup` (setup restarts the
@@ -883,6 +893,7 @@ focus screen opens again.
 | `sleep_after_min` | `0` | End a PENDING or FREE session that has been idle this many minutes, and resume it when needed (`0` = off; see "Sleeping sessions") |
 | `sleep_sections` | `["pending", "free"]` | The sections whose sessions may fall asleep |
 | `sleep_wake_on_visit` | `true` | Going to an asleep session's pane resumes it there |
+| `auto_update` | `false` | Install a new version by itself, between 01:00 and 05:00 or within 15 minutes after the service started (after a logon), never while a session works; the focus screen closes and opens again on the new version (see "Upgrade") |
 | `tab_names` | `true` | herdr: a tab that `n` opens is named by a number, then by its session's task (see "Free terminals") |
 | `hotkeys`, `hotkey_go`, `hotkey_focus_window` | `false`, ⌃⌥N, ⌃⌥F | iTerm2's global hotkeys (only a focus screen registers them) |
 | `free_profile`, `session_profile` | `"Available"`, `"Default"` | iTerm2: the profiles of free terminals and of sessions |
