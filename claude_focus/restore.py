@@ -387,16 +387,42 @@ async def _wait_for_shell(session, seconds=10):
     await asyncio.sleep(0.3)
 
 
+RESTORING_MAX_MS = 15 * 60_000  # a restore that ends without a word stops guarding after this long
+RESTORING_GRACE_MS = 30_000     # ... and one that ended, after this long: the last window settles
+
+
+def mark_restoring(ms_from_now):
+    """While a restore opens windows, each new one is the active pane for a
+    moment, and an asleep session's pane among them looked like the user
+    going there: 11 of 19 asleep sessions woke during the restore of
+    2026-11-20 (App._wake_on_visit reads this)."""
+    until = int(time.time() * 1000) + ms_from_now
+    store.update_state(lambda st: st.__setitem__("restoring_until", until))
+
+
+def restoring(state, now_ms=None):
+    """True while a restore opens windows, and shortly after."""
+    return (state.get("restoring_until") or 0) > (now_ms or time.time() * 1000)
+
+
 async def run(conn, windows, say):
     """Open the planned windows one by one, then set the waits again.
     say(text) reports progress; every step also goes to the log."""
-    import iterm2
-
-    from .iterm import with_session_profile
-
     def note(text):
         store.log("restore: " + text)
         say(text)
+
+    mark_restoring(RESTORING_MAX_MS)
+    try:
+        await _open_all(conn, windows, note)
+    finally:
+        mark_restoring(RESTORING_GRACE_MS)
+
+
+async def _open_all(conn, windows, note):
+    import iterm2
+
+    from .iterm import with_session_profile
 
     # Without an App on this connection, a new window comes back without its tabs.
     await iterm2.async_get_app(conn)

@@ -216,7 +216,7 @@ def label(name, title, first, about=None):
     """What a picker row says about a session: a one-line description of it
     (about), else Claude Code's title, else its first message; after the
     name the user gave it (/rename), unless that is in the text already. Two
-    sessions named after their project ("linkmcp") look the same by name alone."""
+    sessions named after their project ("webapp") look the same by name alone."""
     text = about or title or first_line(first)
     if name and fold(name) not in fold(text):
         return f"{name} · {text}" if text else name

@@ -41,6 +41,7 @@ ANSWER_POLL = 0.4         # seconds between two looks at a dialog the user went 
 SEEN_WRITE_SECONDS = 30   # while the user stays in one pane, how often its "seen" time is written
 SEEN_KEEP_DAYS = 14
 ENDED_GRACE = 60          # seconds after a session ended in which its pane must be back at a bare shell
+SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose shell is starting
 EVENT_PAUSE = 0.3         # seconds: a burst of terminal or file events (watch_events, watch.py) makes one poll
 TERMINAL_CHECK = 60       # seconds between two looks of the service at which terminal runs the sessions
 
@@ -1131,6 +1132,13 @@ class App:
             return True, ""  # on its way already
         pane = rec.get("pane")
         jobs = {p[0]: p[4] for p in await self.bridge.pane_info()}
+        for _ in range(SHELL_START_POLLS):
+            # A pane that a restore just opened can still be starting its shell
+            # (login): wait for it, not a new window (a session got one, 2026-11-20).
+            if pane not in jobs or terminal.shell_name(jobs[pane]) or (jobs[pane] or "login") not in ("login", ""):
+                break
+            await asyncio.sleep(0.5)
+            jobs = {p[0]: p[4] for p in await self.bridge.pane_info()}
         if pane not in jobs or not terminal.shell_name(jobs[pane]):
             if not hasattr(self.bridge, "new_terminal"):
                 return False, f"its {self.bridge.label} pane is gone"
@@ -1189,8 +1197,8 @@ class App:
         if not self.cfg.get("sleep_wake_on_visit", True):
             return
         here = self.bridge.user_pane()
-        if not here:
-            return
+        if not here or restore.restoring(store.load_state()):
+            return  # a restore opens the windows: the active pane is not the user's choice
         for s in self.sessions:
             rec = s.get("asleep")
             if rec and rec.get("pane") == here and not rec.get("waking"):

@@ -363,6 +363,33 @@ class AppTest(unittest.TestCase):
         self.run_(self.app._wake_on_visit())  # waking already: not typed twice
         self.assertEqual(len(self.app.bridge.typed), 1)
 
+    def test_a_restore_does_not_wake_the_sessions_whose_panes_it_opens(self):
+        # 2026-11-20: each window the restore opened was the active pane for a
+        # moment, and 11 of 19 asleep sessions woke as if the user went there.
+        from claude_focus import restore
+        self.sleep_now()
+        self.app.bridge.user_pane = lambda: "p1"
+        restore.mark_restoring(60_000)
+        self.run_(self.app._wake_on_visit())
+        self.assertEqual(self.app.bridge.typed, [])
+        restore.mark_restoring(-1)  # the restore and its grace are over
+        self.run_(self.app._wake_on_visit())
+        self.assertEqual(len(self.app.bridge.typed), 1)
+
+    def test_a_wake_up_waits_for_a_shell_that_is_starting(self):
+        self.sleep_now()
+        jobs = iter(["login", "login", "zsh"])
+        self.app.bridge.panes["p1"] = "login"
+
+        async def info():
+            self.app.bridge.panes["p1"] = next(jobs, "zsh")
+            return [("p1", "ttys001", "Default", "/x", self.app.bridge.panes["p1"])]
+        self.app.bridge.pane_info = info
+        with mock.patch.object(appmod.asyncio, "sleep", mock.AsyncMock()):
+            self.assertEqual(self.run_(self.app.wake_asleep(self.asleep_row())), (True, ""))
+        self.assertEqual(self.app.bridge.opened, [])  # no new window
+        self.assertEqual(self.app.bridge.typed[0][0], "p1")
+
     def test_z_and_Z(self):
         item = {"s": self.s, "e": {}}
         self.app.keep_awake(item)
