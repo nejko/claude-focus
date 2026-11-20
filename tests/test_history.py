@@ -146,7 +146,9 @@ class IndexTest(unittest.TestCase):
 
     def test_labels(self):
         self.assertEqual(history.label("linkmcp", "Website redesign", None), "linkmcp · Website redesign")
-        self.assertEqual(history.label("Acme", "Acme invoices", None), "Acme invoices")  # the name is in it
+        self.assertEqual(history.label("atlas", "Atlasov mail: atlas-travel", None),
+                         "atlas · Atlasov mail: atlas-travel")  # the name shows also when the text has it
+        self.assertEqual(history.label("Acme", "acme", None), "Acme")  # but not twice
         self.assertEqual(history.label(None, "Title", "first", "Opis seje"), "Opis seje")  # a description wins
         self.assertEqual(history.label("x", None, None), "x")
         self.assertEqual(history.label(None, None, None), "(no title)")

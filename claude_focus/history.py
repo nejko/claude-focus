@@ -215,12 +215,15 @@ def first_line(text, n=120):
 def label(name, title, first, about=None):
     """What a picker row says about a session: a one-line description of it
     (about), else Claude Code's title, else its first message; after the
-    name the user gave it (/rename), unless that is in the text already. Two
-    sessions named after their project ("webapp") look the same by name alone."""
+    name the user gave it (/rename), always: that name is what they look
+    for. It was left out when the text had it already, and "atlas" was not
+    found by eye in "Atlasov mail: ... atlas-travel" (2026-11-20). Two
+    sessions named after their project ("webapp") look the same by name
+    alone, so the text stays too."""
     text = about or title or first_line(first)
-    if name and fold(name) not in fold(text):
-        return f"{name} · {text}" if text else name
-    return text or name or "(no title)"
+    if name:
+        return f"{name} · {text}" if text and fold(text) != fold(name) else name
+    return text or "(no title)"
 
 
 def search(query, db=DB, limit=30):
