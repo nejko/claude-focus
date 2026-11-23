@@ -132,6 +132,13 @@ TO-DOS in {user}'s queue; you work on, or end your turn (a pending wait still
 wakes you). When {user} comes to it, claude-focus types into this session
 that they are here, and you ask the question with AskUserQuestion then.
 
+Only on a turn that a wake-up, a background result or another session
+started, when {user} may be away. On a turn that {user} started by typing,
+they are at the keyboard: ask with AskUserQuestion at once (this command
+refuses then; --away queues anyway, when they said they are leaving).
+A session has one queued record of up to four questions: a new one needs
+--replace, or all of them in one --json call.
+
 One question:   claude-focus ask --question "Merge MR !412 now?" \\
                   --option "Merge now::it passed review" --option "Wait::after the demo" \\
                   --default "the MR stays paused" --costly-after "+2h"
@@ -139,13 +146,18 @@ Up to four:     claude-focus ask --json '{"questions": [<as for AskUserQuestion>
 """
 
 
+TYPED_AT_KEYBOARD_MIN = 15  # the user typed this turn's message this recently: they are at the keyboard
+
+
 def cmd_ask(argv):
     import argparse
     import datetime as dt
+    import time
 
     from . import asks
     from . import pending as pend
     from . import queue as q
+    from . import sessions as sessions_mod
 
     ap = argparse.ArgumentParser(prog="claude-focus ask", description=store.say(ASK_HELP),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -159,17 +171,46 @@ def cmd_ask(argv):
     ap.add_argument("--costly-after", help="from when waiting costs something (HH:MM, +2h, YYYY-MM-DD HH:MM): "
                                            "the question then comes first among the to-dos")
     ap.add_argument("--show", action="store_true", help="print the queued question, for AskUserQuestion")
-    ap.add_argument("--clear", action="store_true", help="remove the queued question")
+    ap.add_argument("--clear", nargs="?", const="", metavar="ID",
+                    help="remove the queued question (with its id, only that one)")
+    ap.add_argument("--replace", action="store_true", help="queue this in place of the question queued now")
+    ap.add_argument("--away", action="store_true",
+                    help=store.say("queue it although {user} typed this turn's message (they said they are leaving)"))
     a = ap.parse_args(argv)
 
     sess = pend.own_session()
     if not sess:
         sys.exit("claude-focus ask: run this from inside a Claude Code session.")
     sid = sess["sessionId"]
-    if a.show or a.clear:
-        rec = asks.clear(sid) if a.clear else asks.get(sid)
-        print(("Question removed." if a.clear else asks.show(rec)) if rec else "No question queued.")
+    if a.clear is not None:
+        rec = asks.get(sid)
+        if not rec:
+            print("No question queued.")
+        elif a.clear and a.clear != rec["id"]:
+            print(f"{a.clear} is not queued; {rec['id']} is, and it stays: \"{rec['questions'][0]['question'][:120]}\"")
+        else:
+            asks.clear(sid)
+            print(f"Question {rec['id']} removed: \"{rec['questions'][0]['question'][:120]}\"")
         return
+    if a.show:
+        rec = asks.get(sid)
+        print(asks.show(rec) if rec else "No question queued.")
+        return
+    typed = None if a.away else sessions_mod.typed_in_turn_ms(sess.get("cwd"), sid)
+    if typed and time.time() * 1000 - typed < TYPED_AT_KEYBOARD_MIN * 60000:
+        # 2026-11-23: while Nejc typed three messages in a row, the
+        # session queued its questions, and he never saw them in the session.
+        sys.exit(store.say(
+            "claude-focus ask: {User} typed the message that this turn answers, so they are at the keyboard "
+            "now. Ask with AskUserQuestion in this turn instead, and set your wait again after their answer "
+            "(claude-focus pending). claude-focus ask is for a turn that a wake-up, a background result or "
+            "another session started, when {user} may be away. Nothing queued. (--away queues it anyway, "
+            "only when {user} said they are leaving.)"))
+    old = asks.get(sid)
+    if old and not a.replace:
+        sys.exit(f"claude-focus ask: {old['id']} is queued already: \"{old['questions'][0]['question'][:160]}\". "
+                 "Queue all your questions in one call (--json, up to four), or add --replace to drop "
+                 f"{old['id']} (claude-focus ask --show prints it). Nothing queued.")
     if a.json:
         try:
             questions = json.loads(a.json).get("questions")
@@ -191,6 +232,8 @@ def cmd_ask(argv):
         costly = int(when.timestamp() * 1000)
     rec = asks.put(sess, questions, a.default.strip(), costly)
     user = store.user()
+    if old:
+        print(f"{old['id']} is dropped: \"{old['questions'][0]['question'][:120]}\"")
     print(f"Queued {rec['id']}: it shows under YOUR TO-DOS in {user}'s queue"
           + (", first among them from " + pend.fmt_ms(costly) if costly else "")
           + ". Work on, or end your turn; a pending wait still wakes you. When "

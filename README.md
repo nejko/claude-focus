@@ -469,7 +469,19 @@ claude-focus ask --show | --clear
 
 The question shows under YOUR TO-DOS (`?`, with what the session does
 meanwhile), the session works on or ends its turn, and its wait still wakes
-it. Questions whose `--costly-after` time has passed come first among the
+it.
+
+It is for a turn that a wake-up, a background result or another session
+started, when you may be away. When you typed the message that the turn
+answers (in the last 15 minutes), you are at the keyboard: `ask` refuses and
+tells the session to ask with AskUserQuestion at once and set its wait
+again after your answer (`--away` queues anyway, when you said you are
+leaving). The prompt hook says the same on every message you type into a
+session that waits. A session has one queued record of up to four
+questions: a second `ask` is refused unless it has `--replace` (the output
+names the question it drops), so put related questions into one `--json`
+call. `--clear q74` removes that question only; `--clear` alone removes
+whatever is queued and names it. Questions whose `--costly-after` time has passed come first among the
 to-dos, marked "costly since". Enter on one takes you to the session and
 types `[claude-focus ask] … is here for your question q3: "…". Ask it now
 with AskUserQuestion` into its prompt (only an empty one; a working session

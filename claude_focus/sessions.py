@@ -286,6 +286,34 @@ def last_user_answer(cwd, session_id):
     return None
 
 
+def typed_in_turn_ms(cwd, session_id):
+    """Unix ms of the newest prompt that the user typed in the running turn
+    (after the last turn end), or None: the turn started from a wake-up, a
+    background task, another session or a question's answer, and the user
+    typed nothing since."""
+    path = transcript_path(cwd, session_id)
+    if not path:
+        return None
+    read = 0
+    try:
+        for line in _lines_back(path):
+            read += len(line) + 1
+            if read > LOOK_BACK:
+                return None
+            if TURN_END in line and _is_turn_end(line):
+                return None
+            if b'"user"' in line:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if _typed_by_user(e):
+                    return _ms(e)
+    except OSError:
+        return None
+    return None
+
+
 def turn_has_user_message(cwd, session_id):
     """True when the running turn holds a prompt that the user typed or queued."""
     return last_user_answer(cwd, session_id) == "running"

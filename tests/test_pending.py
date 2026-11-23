@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import os
 import shlex
 import tempfile
@@ -119,6 +120,32 @@ class OnPromptTest(unittest.TestCase):
         self.own.return_value = None
         self.assertIsNotNone(pend.on_prompt({"session_id": "s1", "prompt": "hi"}))
         self.assertFalse(self.waits())
+
+    def test_a_typed_turn_is_told_to_ask_at_once(self):
+        out = pend.on_prompt({"session_id": "s1", "prompt": "hi"})
+        self.assertIn("they are at the keyboard now", out)
+        self.assertIn("AskUserQuestion at once", out)
+        self.assertNotIn("queue the question with `claude-focus ask`", out)
+
+    def test_typed_in_turn(self):
+        from claude_focus import sessions
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "t.jsonl")
+
+        def write(*entries):
+            with open(path, "w") as f:
+                f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+        typed = {"type": "user", "timestamp": "2026-11-23T10:00:00.000Z", "origin": {"kind": "human"},
+                 "message": {"content": "naredi to"}}
+        end = {"type": "system", "subtype": "turn_duration", "timestamp": "2026-11-23T10:05:00.000Z"}
+        note = {"type": "user", "timestamp": "2026-11-23T11:00:00.000Z", "origin": {"kind": "task-notification"},
+                "message": {"content": "<task-notification>done</task-notification>"}}
+        with mock.patch.object(sessions, "transcript_path", return_value=path):
+            write(typed)
+            self.assertEqual(sessions.typed_in_turn_ms("/x", "s1"),
+                             dt.datetime(2026, 11, 23, 10, tzinfo=dt.timezone.utc).timestamp() * 1000)
+            write(typed, end, note)  # this turn began with a background result
+            self.assertIsNone(sessions.typed_in_turn_ms("/x", "s1"))
 
     def test_wait_with_only_a_time(self):
         store.update_state(lambda st: st["pending"]["s1"].update(check=None, note=""))

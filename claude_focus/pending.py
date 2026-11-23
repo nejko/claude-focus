@@ -159,7 +159,9 @@ def on_prompt(hook):
         if ask and not NOT_USER.match(prompt):
             return (f"[claude-focus] {store.user(cap=True)} typed into this session while your question "
                     f"{ask['id']} waits in their queue (claude-focus ask). If this answers it, run "
-                    "`claude-focus ask --clear`, so it leaves their queue.")
+                    f"`claude-focus ask --clear {ask['id']}`, so it leaves their queue. If it still stands, "
+                    f"{store.user()} is at the keyboard now: ask it with AskUserQuestion in this turn "
+                    f"(`claude-focus ask --show` prints it) and then run `claude-focus ask --clear {ask['id']}`.")
         return None  # the usual case: one read, no write
     own = own_session()
     own_pid = own["pid"] if own and own.get("sessionId") == sid else None
@@ -191,10 +193,12 @@ def on_prompt(hook):
             "again later (\"when we agree\", \"after this\") is a wait now: set it now, with an "
             "earlier --until if you must also do a step at a set time. Do not run it only when "
             f"you need {user} and wait for nothing external; then end the turn with one concrete "
-            "question to them (AskUserQuestion), so their queue shows what you need. If you wait AND "
-            "need their answer, keep the wait and queue the question with `claude-focus ask`: an open "
-            "dialog would hold up the wake-up until they answer. Do not tell "
-            f"{user} that the session still waits unless you ran it again.")
+            f"question to them (AskUserQuestion), so their queue shows what you need. {User} typed this "
+            f"message, so they are at the keyboard now: any question to them in this turn goes through "
+            f"AskUserQuestion at once, also when you wait for something external; set the wait again "
+            f"after their answer. Do not queue it with `claude-focus ask`, which is for turns that a "
+            f"wake-up, a background result or another session started, when {user} may be away. Do not "
+            f"tell {user} that the session still waits unless you ran it again.")
 
 
 def kept_message(p):

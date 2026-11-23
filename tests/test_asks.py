@@ -51,6 +51,42 @@ class AskTest(unittest.TestCase):
         self.ask("--json", json.dumps({"questions": qs}))
         self.assertEqual(len(asks.get("sid")["questions"]), 4)
 
+    def test_a_turn_the_user_typed_asks_at_once(self):
+        # 2026-11-23: Nejc typed three messages in a row, and the
+        # session queued its questions instead of asking him there.
+        two = ["--question", "Render it now?", "--option", "Now::yes", "--option", "Later::no"]
+        with mock.patch("claude_focus.sessions.typed_in_turn_ms", return_value=time.time() * 1000 - 60_000):
+            with self.assertRaises(SystemExit) as ex:
+                self.ask(*two)
+            self.assertIn("AskUserQuestion", str(ex.exception))
+            self.assertIsNone(asks.get("sid"))
+            self.ask(*two, "--away")  # they said they are leaving
+            self.assertEqual(asks.get("sid")["questions"][0]["question"], "Render it now?")
+        asks.clear("sid")
+        with mock.patch("claude_focus.sessions.typed_in_turn_ms", return_value=time.time() * 1000 - 3_600_000):
+            self.ask(*two)  # typed an hour ago: they may be away
+        self.assertIsNotNone(asks.get("sid"))
+
+    def test_a_queued_question_is_not_dropped_by_the_next_one(self):
+        self.ask("--question", "First?", "--option", "a", "--option", "b")
+        first = asks.get("sid")["id"]
+        with self.assertRaises(SystemExit) as ex:
+            self.ask("--question", "Second?", "--option", "a", "--option", "b")
+        self.assertIn(first, str(ex.exception))
+        self.assertEqual(asks.get("sid")["id"], first)
+        said = self.ask("--question", "Second?", "--option", "a", "--option", "b", "--replace")
+        self.assertIn(f"{first} is dropped", said)
+        self.assertEqual(asks.get("sid")["questions"][0]["question"], "Second?")
+
+    def test_clear_by_id(self):
+        self.ask("--question", "First?", "--option", "a", "--option", "b")
+        qid = asks.get("sid")["id"]
+        self.assertIn("is not queued", self.ask("--clear", "q999"))
+        self.assertIsNotNone(asks.get("sid"))
+        self.assertIn(f"Question {qid} removed", self.ask("--clear", qid))
+        self.assertIsNone(asks.get("sid"))
+        self.assertIn("No question queued", self.ask("--clear"))
+
     def test_what_is_refused(self):
         for argv in (["--question", "Only one option?", "--option", "a"],
                      ["--json", json.dumps({"questions": []})],
