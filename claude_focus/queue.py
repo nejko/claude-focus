@@ -160,7 +160,11 @@ def classify(sessions, state, now, cfg):
         # TO-DOS, also while the session works on or waits for something else.
         # An open dialog (waiting) is in NEED YOU already.
         a = ask_of(state, s)
-        if a and s["status"] != "waiting":
+        # A wake-up that could not be typed needs the user more than a queued
+        # question: under YOUR TO-DOS, one sat unseen for 2.5 days (2026-11-21).
+        woke = e.get("woke")
+        undelivered = bool(woke and not woke.get("delivered") and woke.get("stamp") == stamp)
+        if a and s["status"] != "waiting" and not undelivered:
             item["ask_q"] = a
             item["needs"] = a["questions"][0]["question"]
             p = pending_of(state, s)

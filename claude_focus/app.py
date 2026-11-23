@@ -19,7 +19,7 @@ from . import themes, update, watch
 from . import sleep as sleeping
 from . import tabname
 from .look import B, R, bg, fg, fit, mix, width
-from .screen import EMPTY
+from .screen import EMPTY, OTHER
 from .terminal import shell_name, start_command
 
 FOCUS_BAR = "\033[1;30;42m"  # the title bar while this window has the keys: bold black on green
@@ -42,6 +42,7 @@ SEEN_WRITE_SECONDS = 30   # while the user stays in one pane, how often its "see
 SEEN_KEEP_DAYS = 14
 ENDED_GRACE = 60          # seconds after a session ended in which its pane must be back at a bare shell
 SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose shell is starting
+REDRAW_EVERY_S = 300      # at most one Ctrl-L (a full redraw) per session in this long (_readable)
 EVENT_PAUSE = 0.3         # seconds: a burst of terminal or file events (watch_events, watch.py) makes one poll
 TERMINAL_CHECK = 60       # seconds between two looks of the service at which terminal runs the sessions
 
@@ -293,6 +294,7 @@ class App:
         self.set_sel, self.set_edit = 0, False  # the settings screen (i): its selected row, typing a value
         self.query = ""           # what the user types after / (mode "find"): marked in every row
         self.naming = set()       # herdr tab ids whose name is being made now (_name_tabs)
+        self.redrawn = {}         # state key -> Unix s of its last Ctrl-L (_readable)
 
     # ---- data -------------------------------------------------------------
 
@@ -893,6 +895,7 @@ class App:
             ok, why = False, ("the session waits on a question" if s["status"] == "waiting"
                               else f"the session is not at its prompt (status {s['status']})")
         else:
+            await self._readable(s, pane)
             ok, why = await self.bridge.send_prompt(pane, msg)
         text = "the check succeeded" if reason == "check" else (
             "the check did not succeed in time" if p.get("check") else "the time came")
@@ -1045,6 +1048,7 @@ class App:
                 if sid in (st.get(kind) or {}):
                     st[kind][sid]["pid"] = None
         store.update_state(put)  # first, so the pane is never shown as free
+        await self._readable(s, pane)
         ok, why = await self.bridge.send_prompt(pane, "/exit")
         if not ok:
             store.update_state(lambda st: (st.get("asleep") or {}).pop(sid, None))
@@ -1253,6 +1257,26 @@ class App:
         self.flash(text)
         store.log("key: " + text)
 
+    async def _readable(self, s, pane):
+        """The prompt state of a session at its prompt; when the screen does not
+        read as an input box at all, after Ctrl-L, which makes Claude Code draw
+        the whole screen again and leaves what is typed as it is (2.1.126 and
+        later). After the restart of 2026-11-20 some panes kept pieces of old
+        frames (an old prompt glued to the box's rule), and a wake-up waited
+        2.5 days for a prompt it could not see. One Ctrl-L per REDRAW_EVERY_S."""
+        state = await self.bridge.prompt_state(pane)
+        if state != OTHER or s.get("status") not in q.AT_PROMPT:
+            return state
+        if time.time() - self.redrawn.get(s["key"], 0) < REDRAW_EVERY_S:
+            return state
+        self.redrawn[s["key"]] = time.time()
+        if not await self.bridge.send_text(pane, "\x0c"):
+            return state
+        await asyncio.sleep(0.8)
+        state = await self.bridge.prompt_state(pane)
+        store.log(f"redraw {s.get('name')}: its screen read as no prompt; after Ctrl-L: {state}")
+        return state
+
     async def _shell_of(self, pane):
         """The shell a pane runs (its program, from pane_info), else the
         platform's usual one: a pane that new_terminal just opened."""
@@ -1274,7 +1298,7 @@ class App:
                     or self._user_in(s)):
                 continue
             pane = self.pane_of(s)
-            if not pane or await self.bridge.prompt_state(pane) != EMPTY:
+            if not pane or await self._readable(s, pane) != EMPTY:
                 continue
             ok, _ = await self.bridge.send_prompt(pane, pend.late_wake_message(wk))
             if not ok:

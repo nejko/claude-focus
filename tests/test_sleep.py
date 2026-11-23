@@ -167,6 +167,9 @@ class FakeBridge:
         self.sent.append((pane, text))
         return True, ""
 
+    async def prompt_state(self, pane):
+        return "empty"
+
     async def send_text(self, pane, text):
         self.typed.append((pane, text))
         return True

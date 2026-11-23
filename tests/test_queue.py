@@ -63,6 +63,19 @@ class ClassifyTest(unittest.TestCase):
         # done: working, and the shells wake it when they end.
         self.assertEqual(sorted(i["s"]["sessionId"] for i in v["working"]), ["done", "unscored", "waits"])
 
+    def test_an_undelivered_wakeup_beats_a_queued_question(self):
+        # 2026-11-21: a session's wake-up could not be typed, and its queued
+        # question kept it under YOUR TO-DOS, where the red note never showed.
+        s = dict(sess("lm"), pid=7)
+        state = {"sessions": {"lm": {"woke": {"at": 1, "reason": "the check succeeded", "delivered": False,
+                                              "why_not": "the screen shows no empty prompt",
+                                              "stamp": s["statusSince"]}}},
+                 "asks": {"lm": {"id": "q59", "pid": None, "at": s["statusSince"],
+                                 "questions": [{"question": "Was that mail yours?"}]}}}
+        v = q.classify([s], state, NOW, DEFAULT_CONFIG)
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["lm"])
+        self.assertEqual(v["todo"], [])
+
     def test_a_shell_session_whose_scorer_leans_to_nothing_keeps_working(self):
         # an accounting session, 2026-11-18: it waited for its own release check;
         # jev's main answer was "nothing needed" at 43 % (under NOTHING_P), its

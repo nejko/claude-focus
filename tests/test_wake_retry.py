@@ -9,7 +9,7 @@ import _env  # noqa: E402,F401  (first: a scratch CLAUDE_FOCUS_DIR)
 from claude_focus import app as appmod  # noqa: E402
 from claude_focus import pending as pend  # noqa: E402
 from claude_focus import store  # noqa: E402
-from claude_focus.screen import DRAFT, EMPTY  # noqa: E402
+from claude_focus.screen import DRAFT, EMPTY, OTHER  # noqa: E402
 
 STAMP = 1790915096936
 
@@ -76,6 +76,36 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(self.retry({"woke": self.woke(stamp=STAMP - 1)}), [])
         self.app._user_in = lambda s: True
         self.assertEqual(self.retry({"woke": self.woke()}), [])
+
+    def test_an_unreadable_screen_is_drawn_again_once_with_ctrl_l(self):
+        # 2026-11-21: old frames on its screen after a restart; the
+        # wake-up waited 2.5 days for a prompt it could not see.
+        states = iter([OTHER, EMPTY])
+
+        class Garbled(FakeBridge):
+            def __init__(self):
+                super().__init__(OTHER)
+                self.keys = []
+
+            async def prompt_state(self, pane):
+                return next(states, EMPTY)
+
+            async def send_text(self, pane, text):
+                self.keys.append(text)
+                return True
+
+        self.app.bridge = Garbled()
+        store.update_state(lambda st: st["sessions"].__setitem__("a", {"woke": self.woke()}))
+        with mock.patch.object(appmod.asyncio, "sleep", mock.AsyncMock()):
+            asyncio.run(self.app.retry_wakeups(store.load_state()))
+        self.assertEqual(self.app.bridge.keys, ["\x0c"])
+        self.assertTrue(self.app.bridge.sent[0].startswith(pend.WAKE_PREFIX))
+        # Still unreadable: no second Ctrl-L for a while.
+        self.app.bridge = Garbled()
+        states = iter([OTHER, OTHER, OTHER])
+        store.update_state(lambda st: st["sessions"].__setitem__("a", {"woke": self.woke()}))
+        asyncio.run(self.app.retry_wakeups(store.load_state()))
+        self.assertEqual(self.app.bridge.keys, [])
 
     def test_saved_message_is_reused(self):
         sent = self.retry({"woke": self.woke(message=pend.WAKE_PREFIX + " Your check succeeded.")})
