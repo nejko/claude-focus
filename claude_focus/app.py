@@ -16,6 +16,7 @@ from . import pending as pend
 from . import queue as q
 from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, system, terminal
 from . import themes, update, watch
+from . import health
 from . import sleep as sleeping
 from . import tabname
 from .look import B, R, bg, fg, fit, mix, width
@@ -592,6 +593,12 @@ class App:
                 continue
             todo.append(s)
         todo.sort(key=lambda s: s["statusSince"])
+        if scorer.last_error:
+            # After a failure all scoring pauses (health.failed: 30 s up to 5
+            # min), and then one probe goes, not every session at once.
+            if health.blocked(scorer.last_error) or self.scoring:
+                return
+            todo = todo[:1]
         for s in todo:
             self.scoring.add(s["key"])
             self._spawn(self._score(s))
@@ -2346,8 +2353,12 @@ class App:
         now = dt.datetime.now()
         top_lines = [self._title_line(v, w, now)]  # the counts of all sessions, also while / filters
         v = dict(v, **self.shown()) if self.view else v
-        if self.scorer_error():
-            top_lines.append(f"  {fg(P['alert'])}Scorer error: {self.scorer_error()}{R}")
+        trouble = self.scorer_error()
+        said = health.line(trouble) if isinstance(trouble, dict) else (
+            (True, f"Scorer error: {trouble}") if trouble else None)  # an older service writes text
+        if said:
+            red, text = said
+            top_lines.append(f"  {fg(P['alert'] if red else P['todo'])}{text}{R}")
         if self.update_v:
             top_lines.append(f"  {fg(P['todo'])}claude-focus {self.update_v} is out (this is {__version__}): "
                              f"{B}U{R}{fg(P['todo'])} installs it{R}")

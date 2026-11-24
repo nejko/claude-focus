@@ -227,9 +227,12 @@ class ClaudeErrorTest(unittest.TestCase):
     def test_the_weekly_limit(self):
         out = json.dumps({"duration_api_ms": 0, "stop_reason": "stop_sequence", "total_cost_usd": 0,
                           "is_error": True, "result": "You've hit your weekly limit · resets 3pm"}).encode()
+        scorer.last_error = None
         self.assertIsNone(self.run_call(out))
-        self.assertEqual(scorer.last_error, "claude-haiku-5-5: You've hit your weekly limit · resets 3pm")
+        self.assertEqual(scorer.last_error["text"], "claude-haiku-5-5: You've hit your weekly limit · resets 3pm")
+        self.assertEqual(scorer.last_error["kind"], "limit")  # the user must know at once
 
     def test_no_result_text(self):
+        scorer.last_error = None
         self.assertIsNone(self.run_call(b"", b"claude: command crashed"))
-        self.assertEqual(scorer.last_error, "claude-haiku-5-5: claude: command crashed")
+        self.assertEqual(scorer.last_error["text"], "claude-haiku-5-5: claude: command crashed")

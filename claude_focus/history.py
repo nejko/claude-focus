@@ -342,7 +342,7 @@ def _describe(db=DB, model=None, now=None):
             if failed:
                 return None
             data = await scorer._claude(prompt, store.say(ABOUT_SYSTEM), ABOUT_SCHEMA, model,
-                                        f"history {row[1][:8]}")
+                                        f"history {row[1][:8]}", scoring=False)
         if data is None:
             failed = True
             return None

@@ -74,9 +74,7 @@ async def label_for(prompt, model, name):
     the first words of the prompt when there is no model or the call fails.
     A failure here is not the scorer's: its error line stays as it was."""
     if model:
-        was = scorer.last_error
-        data = await scorer._claude(prompt, SYSTEM, SCHEMA, model, f"tab {name}")
-        scorer.last_error = was
+        data = await scorer._claude(prompt, SYSTEM, SCHEMA, model, f"tab {name}", scoring=False)
         if data:
             costs.record(f"tab {name}", model, data.get("total_cost_usd"))
             label = tidy((data.get("structured_output") or {}).get("label"))

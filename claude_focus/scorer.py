@@ -8,6 +8,7 @@ need the user (write_ask)."""
 import asyncio
 import datetime as dt
 import json
+import time
 import os
 
 from . import ask, store
@@ -100,13 +101,31 @@ def build_prompt(sess, screen, last_text, now):
     return "\n".join(parts)
 
 
-last_error = None  # shown in the focus window until a call succeeds again
+last_error = None  # health.failed record of the failures in a row, or None (health.py)
+
+
+def _failed(text):
+    """Count one more failure of the scoring call (health.failed)."""
+    global last_error
+    from . import health
+    first = last_error is None
+    last_error = health.failed(last_error, text)
+    if first or last_error["fails"] in (2, 5, 10) or last_error["fails"] % 50 == 0:
+        store.log(f"scorer trouble ({last_error['kind']}, {last_error['fails']} in a row): {last_error['text']}")
+
+
+def _worked():
+    """A scoring call worked: the trouble, if any, is over."""
+    global last_error
+    if last_error:
+        store.log(f"scorer works again after {int(time.time() - last_error['since'])} s "
+                  f"and {last_error['fails']} failures ({last_error['kind']})")
+    last_error = None
 
 
 async def score(sess, screen, last_text, cfg, now=None):
     """Returns the score dict, or None on failure (logged, and kept in
     last_error so the focus window shows it)."""
-    global last_error
     now = now or dt.datetime.now()
     if cfg.get("scorer") != "jev":
         return await score_claude(sess, screen, last_text, cfg, now)
@@ -114,10 +133,9 @@ async def score(sess, screen, last_text, cfg, now=None):
     try:
         result = await jev.score(sess, screen, last_text, cfg, now)
     except Exception as ex:  # network, credit, API change: never crash the engine
-        last_error = f"jev: {ex!r}"[:200]
-        store.log(f"score error {sess.get('name')}: {ex!r}")
+        _failed(f"jev: {ex!r}")
         return None
-    last_error = None
+    _worked()
     result["scored_for"] = sess["statusSince"]
     result["scored_at"] = int(now.timestamp() * 1000)
     # jev writes no text. When the session needs the user and asks no open
@@ -161,15 +179,16 @@ async def write_ask(sess, screen, last_text, cfg):
     """(line, cost in USD) from cfg["ask_model"]; ("", cost) on failure, and
     the row keeps the line that ask.extract found."""
     data = await _claude(ask_prompt(sess, screen, last_text), store.say(ASK_SYSTEM), ASK_SCHEMA,
-                         cfg["ask_model"], sess.get("name"))
+                         cfg["ask_model"], sess.get("name"), scoring=False)
     line = ((data or {}).get("structured_output") or {}).get("ask", "")
     return ask.tidy(line) if line else "", (data or {}).get("total_cost_usd") or 0
 
 
-async def _claude(prompt, system, schema, model, name):
+async def _claude(prompt, system, schema, model, name, scoring=True):
     """One headless `claude -p` call with a JSON schema: Claude Code's JSON
     output, or None on failure (logged; last_error says why)."""
-    global last_error
+    # scoring: the call scores a session, so its failure counts as the
+    # scorer's trouble (health.py); the request line and other uses only log.
     args = [
         program("claude"), "-p", "--model", model,
         "--output-format", "json", "--no-session-persistence",
@@ -198,13 +217,16 @@ async def _claude(prompt, system, schema, model, name):
             why = data.get("result") if isinstance(data.get("result"), str) else ""
             why = why.strip() or (err.decode() or out.decode()).strip()
             store.log(f"{model} failed {name}: {why[:300]}")
-            last_error = f"{model}: {why[:160]}"
+            if scoring:
+                _failed(f"{model}: {why[:160]}")
             return None
-        last_error = None
+        if scoring:
+            _worked()
         return data
     except (asyncio.TimeoutError, OSError, ValueError) as ex:  # e.g. no `claude` on PATH
         store.log(f"{model} error {name}: {ex!r}")
-        last_error = f"claude: {ex!r}"[:200]
+        if scoring:
+            _failed(f"claude: {ex!r}")
         return None
 
 
@@ -213,7 +235,7 @@ async def score_claude(sess, screen, last_text, cfg, now=None):
     last_error so the focus window shows it)."""
     now = now or dt.datetime.now()
     data = await _claude(build_prompt(sess, screen, last_text, now), system_prompt(), SCHEMA,
-                         cfg["scorer_model"], sess.get("name"))
+                         cfg["scorer_model"], sess.get("name"), scoring=True)
     if data is None:
         return None
     result = data["structured_output"]

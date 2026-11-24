@@ -338,6 +338,15 @@ needs you now:
 - a kind: decision, action, login, review, info or nothing,
 - the effort in minutes.
 
+When the scorer fails, claude-focus looks at why. A network outage (no
+connection, DNS) or trouble at the scorer's service pauses scoring for every
+session, 30 seconds after the first failure and up to 5 minutes after more,
+and then one session is scored to see whether it works again; the focus
+screen says nothing for the first 3 minutes and then, in amber, since when
+and when the next try is (sessions keep their last scores). A refused key
+or login, or a used-up limit, shows at once in red with what to do, and is
+tried again every 10 minutes. The log notes when the scorer works again.
+
 The same scorer rates every session, so the numbers can be compared. A
 session is scored again every 12 hours. The rank is the score plus 0.15 per
 hour of waiting (at most +10), so a neglected session cannot sink forever,
