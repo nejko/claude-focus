@@ -13,25 +13,33 @@ claude://code/continue?session=<its id>. Desktop's own Dock menu uses links
 of this kind; they are not documented, so a Desktop update can change them.
 
 What Desktop does not give: the session's screen, and a way to type into its
-prompt. A wake-up for a session there is not typed; it shows in NEED YOU as
-one that could not be sent.
+prompt. The claude-focus mod (mod/) fills the second gap: running inside the
+session, it writes a heartbeat, ~/.claude-focus/mod/<session id>.json, every
+few seconds, and submits the text of ~/.claude-focus/mod/inbox/<session
+id>.txt as a prompt of its own when that file comes (send). A wake-up for a
+session without the mod is not sent; it shows in NEED YOU as one that could
+not be sent.
 
 Bridge is the terminal of a computer where no terminal runs the sessions
 (terminal.DESKTOP): it has no panes. With iTerm2 or herdr as the terminal, a
 session in Desktop is one without a pane, and Enter still goes to it.
 """
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 
-from . import sessions, system
+from . import sessions, store, system
 from .screen import OTHER
 
 ENTRYPOINT = sessions.DESKTOP_ENTRYPOINT
 ID = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")  # the ids that Desktop's link handler takes
-NO_TYPING = "Claude Desktop takes no typed message"
+SESSION_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")  # a Claude Code session id, safe as a file name
+NO_TYPING = "Claude Desktop takes no typed message, and the claude-focus mod does not run in it"
+MOD_FRESH = 20  # seconds: a heartbeat this new says the mod runs in the session (it writes one every 3 s)
 
 
 def hosted(s):
@@ -85,6 +93,49 @@ def running():
     """Does Claude Desktop host a Claude Code process now? A session, or one
     of the processes it keeps ready for the next one."""
     return any(r.get("entrypoint") == ENTRYPOINT for r in sessions.registry() or [])
+
+
+def mod_dir():
+    return os.path.join(store.DIR, "mod")
+
+
+def inbox_path(session_id):
+    return os.path.join(mod_dir(), "inbox", f"{session_id}.txt")
+
+
+def mod_alive(session_id, now_ms=None):
+    """Does the claude-focus mod run in this session now? Its heartbeat
+    file names the session and is at most MOD_FRESH seconds old."""
+    if not session_id or not SESSION_ID.match(session_id):
+        return False
+    try:
+        with open(os.path.join(mod_dir(), f"{session_id}.json"), encoding="utf-8") as f:
+            beat = json.load(f)
+    except (OSError, ValueError):
+        return False
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
+    return (isinstance(beat, dict) and beat.get("session") == session_id
+            and isinstance(beat.get("at"), (int, float)) and now_ms - beat["at"] < MOD_FRESH * 1000)
+
+
+def send(session_id, text):
+    """Hand text to the claude-focus mod in that session: it submits it as a
+    prompt of its own on its next tick, once the session is idle. Never over
+    a message it has not taken yet. (True, "") or (False, why)."""
+    if not mod_alive(session_id):
+        return False, NO_TYPING
+    path = inbox_path(session_id)
+    if os.path.exists(path):
+        return False, "the mod has not taken the last message for it yet"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"  # the mod reads <id>.txt alone, so it never sees half a message
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        system.replace(tmp, path)
+    except OSError as ex:
+        return False, f"the message for the mod was not written ({ex})"
+    return True, ""
 
 
 class Bridge:

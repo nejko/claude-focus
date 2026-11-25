@@ -951,6 +951,8 @@ class App:
             ok, why = await self.wake_asleep(s, msg)
         elif not pane and (s.get("jobId") or s.get("kind") == "bg") and s["status"] in q.AT_PROMPT:
             ok, why = await self._wake_background(s, msg)
+        elif not pane and desktop.hosted(s) and s["status"] in q.AT_PROMPT:
+            ok, why = desktop.send(s["sessionId"], msg)  # through the claude-focus mod, if it runs there
         elif not pane:
             ok, why = False, self.no_pane(s)
         elif s["status"] not in q.AT_PROMPT:
@@ -1351,7 +1353,9 @@ class App:
     async def retry_wakeups(self, state):
         """Type a wake-up that could not be typed (a draft, an open question,
         an unread screen) when its session is at an empty prompt again, in
-        the same state. Not while the user is in that pane: they may type there."""
+        the same state. Not while the user is in that pane: they may type there.
+        A session in Claude Desktop gets it once the claude-focus mod runs
+        there (desktop.send)."""
         for s in self.sessions:
             e = state["sessions"].get(s["key"], {})
             wk = e.get("woke")
@@ -1360,9 +1364,14 @@ class App:
                     or self._user_in(s)):
                 continue
             pane = self.pane_of(s)
-            if not pane or await self._readable(s, pane) != EMPTY:
+            if pane:
+                if await self._readable(s, pane) != EMPTY:
+                    continue
+                ok, _ = await self.bridge.send_prompt(pane, pend.late_wake_message(wk))
+            elif desktop.hosted(s) and desktop.mod_alive(s["sessionId"]):
+                ok, _ = desktop.send(s["sessionId"], pend.late_wake_message(wk))
+            else:
                 continue
-            ok, _ = await self.bridge.send_prompt(pane, pend.late_wake_message(wk))
             if not ok:
                 continue
             key = s["key"]
@@ -1544,8 +1553,9 @@ class App:
 
     async def go_desktop(self, s, desk, ask=None):
         """Enter on a session that Claude Desktop hosts: Desktop opens it for a
-        link (desktop.go) and comes to the front. Nothing can be typed there,
-        so a queued question is not passed on: the user asks for it."""
+        link (desktop.go) and comes to the front. A queued question is passed
+        on through the claude-focus mod when it runs there; else the user
+        asks the session for it."""
         ok, why = await asyncio.get_event_loop().run_in_executor(None, desktop.go, desk)
         if not ok:
             self.flash(f"{s.get('name')}: Claude Desktop did not open it ({why}).", 10)
@@ -1564,9 +1574,15 @@ class App:
             if rec and ended and rec.get("needs_auto") and not rec.get("needs_done"):
                 rec["needs_done"] = True
         store.update_state(fn)
-        if ask:
+        if not ask:
+            return
+        ok, why = desktop.send(sid, asks.here_message(ask))
+        if ok:
+            asks.clear(sid)
+            store.log(f"ask {ask['id']} passed on to {s.get('name')} through the claude-focus mod")
+        else:
             self.flash(f"{s.get('name')} is open in Claude Desktop. Tell it to ask its queued question "
-                       f"{ask['id']} (claude-focus ask --show).", 12)
+                       f"{ask['id']} (claude-focus ask --show); not passed on: {why}.", 12)
 
     async def deliver_ask(self, s, pane, rec):
         """Enter on a queued question: the user is here, so type that into the

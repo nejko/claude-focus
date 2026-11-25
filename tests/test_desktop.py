@@ -5,13 +5,15 @@ import datetime as dt
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 import _env  # noqa: E402,F401  (first: a scratch CLAUDE_FOCUS_DIR)
 
 from claude_focus import app as appmod  # noqa: E402
-from claude_focus import desktop, sessions, store, system  # noqa: E402
+from claude_focus import asks, desktop, sessions, store, system  # noqa: E402
+from claude_focus import pending as pend  # noqa: E402
 from claude_focus import queue as q  # noqa: E402
 from claude_focus.screen import OTHER  # noqa: E402
 
@@ -253,6 +255,100 @@ class FocusScreenTest(unittest.TestCase):
         self.show(row("d"))
         asyncio.run(self.app.ask_close(self.app.view["need"][0]))
         self.assertIn("it runs in Claude Desktop; archive it there", self.app.msg)
+
+
+def beat(sid, age_s=1, **more):
+    """A heartbeat of the claude-focus mod in session sid, age_s seconds old."""
+    os.makedirs(desktop.mod_dir(), exist_ok=True)
+    with open(os.path.join(desktop.mod_dir(), f"{sid}.json"), "w", encoding="utf-8") as f:
+        json.dump(dict({"session": sid, "at": int((time.time() - age_s) * 1000), "surface": "desktop"}, **more), f)
+
+
+def inbox(sid):
+    try:
+        with open(desktop.inbox_path(sid), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+class ModTest(unittest.TestCase):
+    """The mailbox of the claude-focus mod (desktop.send)."""
+
+    def setUp(self):
+        scratch_store(self)
+
+    def test_the_mod_runs_while_its_heartbeat_is_fresh(self):
+        self.assertFalse(desktop.mod_alive("d"))
+        beat("d")
+        self.assertTrue(desktop.mod_alive("d"))
+        beat("d", age_s=desktop.MOD_FRESH + 1)
+        self.assertFalse(desktop.mod_alive("d"))
+        beat("d", session="other")
+        self.assertFalse(desktop.mod_alive("d"))
+        for bad in (None, "", "..", "a/b", "a\\b", "x" * 65):
+            self.assertFalse(desktop.mod_alive(bad), bad)
+
+    def test_without_the_mod_nothing_is_written(self):
+        self.assertEqual(desktop.send("d", "hello"), (False, desktop.NO_TYPING))
+        self.assertIsNone(inbox("d"))
+
+    def test_a_message_goes_into_the_inbox_once(self):
+        beat("d")
+        self.assertEqual(desktop.send("d", "[claude-focus wake-up] go on"), (True, ""))
+        self.assertEqual(inbox("d"), "[claude-focus wake-up] go on")
+        ok, why = desktop.send("d", "a second one")
+        self.assertFalse(ok)
+        self.assertIn("not taken the last message", why)
+        self.assertEqual(inbox("d"), "[claude-focus wake-up] go on")
+        self.assertEqual(sorted(os.listdir(os.path.dirname(desktop.inbox_path("d")))), ["d.txt"])
+
+
+class ModWakeTest(unittest.TestCase):
+    """Wake-ups and queued questions reach a session in Claude Desktop through the mod."""
+
+    def setUp(self):
+        scratch_store(self)
+        self.app = appmod.App(desktop.Bridge(), passive=True)
+        self.s = row("d")
+        self.app.sessions = [self.s]
+        p = mock.patch.object(desktop, "go", return_value=(True, ""))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_wake_up_is_sent_through_the_mod(self):
+        beat("d")
+        asyncio.run(self.app.fire(self.s, {"until": STAMP, "note": "the reply"}, "time"))
+        self.assertTrue(store.load_state()["sessions"]["d"]["woke"]["delivered"])
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
+
+    def test_not_while_a_dialog_is_open(self):
+        beat("d")
+        s = row("d", status="waiting")
+        asyncio.run(self.app.fire(s, {"until": STAMP, "note": "the reply"}, "time"))
+        self.assertFalse(store.load_state()["sessions"]["d"]["woke"]["delivered"])
+        self.assertIsNone(inbox("d"))
+
+    def test_a_late_wake_up_goes_once_the_mod_runs(self):
+        woke = {"at": STAMP + 60000, "reason": "the time came", "delivered": False, "stamp": STAMP,
+                "why_not": desktop.NO_TYPING}
+        store.update_state(lambda st: st["sessions"].__setitem__("d", {"woke": woke}))
+        asyncio.run(self.app.retry_wakeups(store.load_state()))
+        self.assertIsNone(inbox("d"))                     # no mod yet: it waits
+        beat("d")
+        asyncio.run(self.app.retry_wakeups(store.load_state()))
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
+        self.assertTrue(store.load_state()["sessions"]["d"]["woke"]["delivered"])
+
+    def test_a_queued_question_is_passed_on_after_enter(self):
+        rec = {"id": "q7", "at": STAMP, "pid": 1, "questions": [{"question": "Which plan?"}]}
+        store.update_state(lambda st: st.setdefault("asks", {}).__setitem__("d", rec))
+        beat("d")
+        self.app.view = q.classify(self.app.sessions, store.load_state(), dt.datetime.now(), self.app.cfg)
+        self.app.view["terminals"] = []
+        asyncio.run(self.app.go_selected())
+        self.assertTrue(inbox("d").startswith(asks.PREFIX))
+        self.assertNotIn("d", store.load_state().get("asks") or {})
 
 
 class SelectTest(unittest.TestCase):
