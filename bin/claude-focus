@@ -1,4 +1,6 @@
 #!/bin/sh
 # Runs claude-focus with the project venv (the iterm2 library lives there).
 ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
-PYTHONPATH="$ROOT" exec "$ROOT/.venv/bin/python" -m claude_focus "$@"
+# -P: the folder the command runs in does not come first on sys.path, so a run from
+# inside another checkout (or worktree) of claude-focus still runs this one.
+PYTHONPATH="$ROOT" exec "$ROOT/.venv/bin/python" -P -m claude_focus "$@"
