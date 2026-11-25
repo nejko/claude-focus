@@ -21,6 +21,8 @@ ignores the fields it does not know. Times are Unix ms; text has no colors.
     name, folder, status (Claude Code's: idle, waiting, busy, shell), since
     host      "terminal", "desktop", "background", "asleep" or "none"
     link      host "desktop" only: the link that opens it in Claude Desktop
+    title     host "desktop" only: the name Claude Desktop shows in its sidebar
+              (the session's title there, else its folder's name)
     kind      what the row is, as the focus screen names it
     text      its one line: the request, the task, or what it waits for
 
@@ -46,14 +48,16 @@ def _put(row, **fields):
     row.update({k: v for k, v in fields.items() if v not in (None, "", False)})
 
 
-def row(sec, item, host, now_ms):
-    """One row of a section. host: (where the session runs, Desktop's id of it or None)."""
+def row(sec, item, host, now_ms, named=None):
+    """One row of a section. host: (where the session runs, Desktop's id of it
+    or None); named: Desktop's titles (desktop.titles), read once per build."""
     s, e, sc = item["s"], item.get("e") or {}, item.get("fresh") or {}
     where, desk = host
     out = {"session": s["sessionId"], "name": s.get("name") or "?", "folder": s.get("cwd") or "",
            "status": s["status"], "since": s["statusSince"], "host": where, "kind": "", "text": ""}
     if desk:
         out["link"] = desktop.link(desk)
+        out["title"] = desktop.sidebar_name(desk, s.get("cwd"), named or {})
     if sec == "need":
         out.update(kind=sc.get("kind") or "", text=sc.get("ask") or "", priority=round(item["eff"], 1),
                    base=item["base"], waiting_since=s["statusSince"], scored=bool(sc))
@@ -88,12 +92,15 @@ def row(sec, item, host, now_ms):
     return out
 
 
-def build(view, host_of, engine, now_ms=None):
+def build(view, host_of, engine, now_ms=None, named=None):
     """The file's content for a classified queue (queue.classify).
-    host_of(session) -> (where it runs, Desktop's id or None); engine: what runs the queue."""
+    host_of(session) -> (where it runs, Desktop's id or None); engine: what
+    runs the queue; named: Desktop's titles, read here when a row runs there."""
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-    sections = {sec: [row(sec, i, host_of(i["s"]), now_ms) for i in (view or {}).get(sec) or []]
-                for sec in SECTIONS}
+    hosts = {sec: [(i, host_of(i["s"])) for i in (view or {}).get(sec) or []] for sec in SECTIONS}
+    if named is None and any(desk for rows in hosts.values() for _, (_, desk) in rows):
+        named = desktop.titles()
+    sections = {sec: [row(sec, i, host, now_ms, named) for i, host in rows] for sec, rows in hosts.items()}
     top = next((rows[0]["session"] for rows in (sections["need"], sections["todo"]) if rows), None)
     return {"version": VERSION, "at": now_ms, "engine": engine,
             "counts": {sec: len(rows) for sec, rows in sections.items()}, "top": top, "sections": sections}

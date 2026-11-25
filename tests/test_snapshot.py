@@ -95,6 +95,24 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(self.rows["dialog"]["host"], "terminal")
         self.assertNotIn("link", self.rows["dialog"])
 
+    def test_a_desktop_row_has_the_name_desktop_shows(self):
+        # Its title in Desktop's sidebar, else its folder's name, as Desktop shows an untitled one.
+        named = {LOCAL: "Answer the guest about a late check-out"}
+        d = snapshot.build(queue(), host_of, ENGINE, NOW_MS, named=named)
+        rows = {r["session"]: r for rows in d["sections"].values() for r in rows}
+        self.assertEqual(rows["decide"]["title"], "Answer the guest about a late check-out")
+        self.assertNotIn("title", rows["dialog"])  # a terminal session's name is its own
+        d = snapshot.build(queue(), host_of, ENGINE, NOW_MS, named={})
+        self.assertEqual(d["sections"]["need"][0]["title"], "decide")
+        self.assertEqual(desktop.sidebar_name(LOCAL, "C:\\Users\\ana\\front-desk\\", {}), "front-desk")
+
+    def test_desktops_titles_are_read_once_and_only_for_a_desktop_row(self):
+        with mock.patch.object(desktop, "titles", return_value={}) as titles:
+            snapshot.build(queue(), host_of, ENGINE, NOW_MS)
+            self.assertEqual(titles.call_count, 1)
+            snapshot.build(queue(), lambda s: ("terminal", None), ENGINE, NOW_MS)
+            self.assertEqual(titles.call_count, 1)
+
     def test_a_session_that_needs_the_user(self):
         r = self.rows["decide"]
         self.assertEqual((r["kind"], r["text"], r["base"], r["priority"]), ("decision", "Send the offer?", 70, 70.3))

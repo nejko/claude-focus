@@ -98,13 +98,15 @@ def running():
 
 # Claude Desktop keeps a record of each session of its Code tab, with the time
 # the session was last in front (lastFocusedAt, Unix ms): it changes when the
-# user opens the session in the app, by hand or for a link. The records are
-# not documented, so an update of the app can move them or change their
-# fields; then focused_at finds none, and only going there from the queue
-# counts as seeing a session. Seen with Claude Desktop 6.6395 on macOS and
-# 6.28899 on Windows (MSIX), 2026-11-25.
+# user opens the session in the app, by hand or for a link; and the session's
+# title in the app's sidebar (title, "" until the app or the user names it).
+# The records are not documented, so an update of the app can move them or
+# change their fields; then focused_at and titles find none, only going there
+# from the queue counts as seeing a session, and a row shows its folder's
+# name. Seen with Claude Desktop 6.6395 on macOS and 6.28899 on Windows
+# (MSIX), 2026-11-25.
 RECORDS = os.path.join("claude-code-sessions", "*", "*", "local_*.json")  # <account>/<org>/local_<id>.json
-_records = {}  # path -> (mtime_ns, Desktop's session id or None, lastFocusedAt or None)
+_records = {}  # path -> (mtime_ns, Desktop's session id or None, lastFocusedAt or None, title or None)
 
 
 def app_folders():
@@ -120,23 +122,26 @@ def app_folders():
 
 
 def _read_record(path):
-    """(Desktop's session id, lastFocusedAt) of one record, or (None, None)."""
+    """(Desktop's session id, lastFocusedAt, title) of one record; None for
+    what it does not hold, all three when it cannot be read."""
     try:
         with open(path, encoding="utf-8") as f:
             rec = json.load(f)
-        sid, at = rec.get("sessionId"), rec.get("lastFocusedAt")
+        sid, at, title = rec.get("sessionId"), rec.get("lastFocusedAt"), rec.get("title")
     except (OSError, ValueError, AttributeError):  # gone, half written, not an object
-        return None, None
-    if isinstance(sid, str) and ID.match(sid) and isinstance(at, (int, float)) and not isinstance(at, bool):
-        return sid, int(at)
-    return None, None
+        return None, None, None
+    if not (isinstance(sid, str) and ID.match(sid)):
+        return None, None, None
+    at = int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+    title = " ".join(title.split()) if isinstance(title, str) and title.strip() else None
+    return sid, at, title
 
 
-def focused_at():
-    """Desktop's id of each session ("local_...") -> when the user last had
-    it in front, Unix ms. A record is read again only when its file changed,
-    so a poll stays cheap; one that cannot be read counts as none."""
-    found, paths = {}, set()
+def _scan():
+    """Every record of Desktop's sessions: [(session id, lastFocusedAt,
+    title)]. A record is read again only when its file changed, so a poll
+    stays cheap; one that cannot be read counts as none."""
+    found, paths = [], set()
     for folder in app_folders():
         for path in glob.glob(os.path.join(glob.escape(folder), RECORDS)):
             paths.add(path)
@@ -147,12 +152,35 @@ def focused_at():
             cached = _records.get(path)
             if cached is None or cached[0] != mtime:
                 cached = _records[path] = (mtime, *_read_record(path))
-            _, sid, at = cached
-            if sid and at > found.get(sid, 0):
-                found[sid] = at
+            if cached[1]:
+                found.append(cached[1:])
     for path in set(_records) - paths:
         del _records[path]
     return found
+
+
+def focused_at():
+    """Desktop's id of each session ("local_...") -> when the user last had
+    it in front, Unix ms."""
+    found = {}
+    for sid, at, _ in _scan():
+        if at and at > found.get(sid, 0):
+            found[sid] = at
+    return found
+
+
+def titles():
+    """Desktop's id of each session -> the title its sidebar shows, for the
+    sessions that have one."""
+    return {sid: title for sid, _, title in _scan() if title}
+
+
+def sidebar_name(local_id, folder, named=None):
+    """The name Claude Desktop shows for a session in its sidebar: its
+    title, else the name of its folder, as the app shows an untitled one.
+    named: titles(), read once for many rows."""
+    title = (titles() if named is None else named).get(local_id)
+    return title or re.split(r"[\\/]", (folder or "").rstrip("\\/"))[-1]
 
 
 def mod_dir():

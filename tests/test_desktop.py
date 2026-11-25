@@ -579,6 +579,15 @@ class DesktopRecordsTest(unittest.TestCase):
         self.write("a", "o", "local_id", {"sessionId": "not a local id", "lastFocusedAt": 7})
         self.assertEqual(desktop.focused_at(), {"local_ok": 5})
 
+    def test_the_title_its_sidebar_shows(self):
+        self.write("a", "o", "local_t", {"sessionId": "local_t", "title": "  Late  check-out\n", "lastFocusedAt": None})
+        self.write("a", "o", "local_u", {"sessionId": "local_u", "title": "", "lastFocusedAt": 5})
+        self.write("a", "o", "local_n", {"sessionId": "local_n", "title": 7})
+        self.assertEqual(desktop.titles(), {"local_t": "Late check-out"})
+        self.assertEqual(desktop.focused_at(), {"local_u": 5})  # a title without a focus time counts for titles only
+        self.assertEqual(desktop.sidebar_name("local_t", "/w/front-desk"), "Late check-out")
+        self.assertEqual(desktop.sidebar_name("local_u", "/w/front-desk"), "front-desk")
+
     def test_a_record_is_read_again_only_when_it_changed(self):
         path = self.write("a", "o", "local_a", {"sessionId": "local_a", "lastFocusedAt": 1000})
         real = desktop._read_record

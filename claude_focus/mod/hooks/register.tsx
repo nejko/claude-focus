@@ -1,6 +1,7 @@
 // claude-focus inside Claude Code: the queue of ~/.claude-focus/queue.json as
 // a pane and as one row above the prompt, with buttons that run
-// `claude-focus go | done | snooze <session>`.
+// `claude-focus go | done | snooze <session>`. What they draw is in
+// draw.tsx; this module keeps the files, the timer and the commands.
 //
 // A timer reads the file every few seconds and keeps what the drawings show
 // in `$.state`. On the same tick the mod tells the engine that it runs in
@@ -13,9 +14,11 @@
 // where `claude plugin validate` follows it.
 
 import { atom, read, update } from 'claude-code'
-import type { Elements, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { NameRow, NeedRow, Off, PendingRow, Queue, TodoRow } from '../types'
+import type { Off, Queue } from '../types'
+import { band, glance, pane } from './draw'
+import type { Draw, Ui, Verb } from './draw'
 import { cut, join, none, view, words } from './queue'
 import { texts } from './text'
 import type { Texts } from './text'
@@ -26,18 +29,14 @@ const TICK = 3000 // ms between two looks at the files
 const RUN = 30_000 // ms that go, done or snooze may take
 const SNOOZE = '+1h' // what the snooze action asks for
 const FILE_RUN = 5000 // ms that moving or removing a file may take
-const INDENT = 3 // columns that a row's second line stands in
 
 // Change the tag when the fields of Queue change: it declines what an
 // earlier version of the mod stored, which outlives a reload.
 const queue = atom({ plugin: 'focus-queue', key: 'queue' } as const, none('', 'missing'), {
-  shape: 'queue-1',
+  shape: 'queue-2',
 })
 const hasOpened = atom({ plugin: 'focus-queue', key: 'hasOpened' } as const, false)
 
-/** The elements both drawings use; every surface has them. */
-type Ui = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
-type Verb = 'go' | 'done' | 'snooze'
 
 /** What one load of the module keeps between its hooks and ticks. It starts
  *  over at a reload; what must outlive one is in `$.state`. */
@@ -377,169 +376,20 @@ const act = async ($: EngineInterface, self: Self, verb: Verb, session: string) 
   }
 }
 
-/** The pane as a widget of the desktop app: what reads at a glance. Clicks
- *  may not reach a widget, so it has no buttons; the person expands it. */
-const glance = ({ t }: Self, { Box, Text }: Ui, q: Queue, columns: number): RenderElement => {
-  const top = q.need.find(row => row.session === q.top) ?? q.need[0]
-  const width = Math.max(12, columns)
-
-  if (q.off !== '') {
-    return (
-      <Box>
-        <Text dimColor>{t.off}</Text>
-      </Box>
-    )
-  }
-
-  return (
-    <Box flexDirection="column">
-      <Text bold={top !== undefined} dimColor={top === undefined}>
-        {top === undefined ? t.nothing : `${TITLE} · ${t.needYou(q.counts.need)}`}
-      </Text>
-      {top !== undefined && (
-        <Text wrap="truncate-end">
-          {cut(`${t.next}: ${top.name}${top.text === '' ? '' : `: ${top.text}`}`, width)}
-        </Text>
-      )}
-      {q.counts.todo > 0 && <Text dimColor>{t.todos(q.counts.todo)}</Text>}
-    </Box>
-  )
-}
-
-/** The pane in full: the sections of the focus screen, every row a button
- *  that goes to its session. `columns` is the width of the pane's body. */
-const full = (
+/** What a drawing needs, for one render: the surface's elements, the
+ *  width, and the commands that its buttons run. */
+const drawing = (
   $: EngineInterface,
   self: Self,
-  { Box, Text, Button }: Ui,
-  q: Queue,
-  columns: number,
-): RenderElement => {
-  const { t } = self
-  const width = Math.max(24, columns)
-
-  if (q.off !== '') {
-    return (
-      <Box flexDirection="column">
-        <Text bold color="warning">
-          {t.off}
-        </Text>
-        <Text dimColor>{t.why[q.off]}</Text>
-      </Box>
-    )
-  }
-
-  const head = (label: string, count: number) => <Text bold>{`${label} (${count})`}</Text>
-  const under = (text: string, color?: 'warning') =>
-    text !== '' && (
-      <Box paddingLeft={INDENT}>
-        <Text wrap="truncate-end" color={color} dimColor={color === undefined}>
-          {cut(text, width - INDENT)}
-        </Text>
-      </Box>
-    )
-  const rest = (count: number, drawn: number) =>
-    count > drawn && <Text dimColor>{t.more(count - drawn)}</Text>
-  const small = (verb: 'done' | 'snooze', session: string) => (
-    <Button key={`${verb}:${session}`} dimColor onPress={() => act($, self, verb, session)}>
-      {verb === 'done' ? t.done : t.snooze}
-    </Button>
-  )
-  // The row's first line, one button: a lead and the name in bold, then what
-  // is said of the row, dim. The name keeps its room; the notes take what the
-  // width leaves and are cut there.
-  const title = (session: string, lead: string, name: string, notes: readonly string[]) => {
-    const bold = `${lead}${cut(name, Math.max(8, width - lead.length - 12))}`
-    const said = notes
-      .filter(note => note !== '')
-      .map(note => ` · ${note}`)
-      .join('')
-    const room = width - bold.length
-    const tail = room < 6 ? '' : cut(said, room)
-
-    return (
-      <Button key={`go:${session}`} plain onPress={() => act($, self, 'go', session)}>
-        {tail === '' ? [<Text bold>{bold}</Text>] : [<Text bold>{bold}</Text>, <Text dimColor>{tail}</Text>]}
-      </Button>
-    )
-  }
-  const mine = (session: string) => (session === q.me ? t.me : '')
-
-  const need = (row: NeedRow) => (
-    <Box flexDirection="column">
-      <Box flexWrap="wrap" columnGap={2}>
-        {title(row.session, row.priority === null ? '' : `${row.priority} `, row.name, [
-          t.kind(row.kind),
-          row.hasDialog ? t.dialog : '',
-          mine(row.session),
-        ])}
-        {small('done', row.session)}
-        {small('snooze', row.session)}
-      </Box>
-      {row.wakeUp !== null && under(row.wakeUp === '' ? t.wakeUp : `${t.wakeUp}: ${row.wakeUp}`, 'warning')}
-      {under(row.text)}
-    </Box>
-  )
-  const todo = (row: TodoRow) => (
-    <Box flexDirection="column">
-      <Box flexWrap="wrap" columnGap={2}>
-        {title(row.session, '', row.name, [t.kind(row.kind), mine(row.session)])}
-        {small('done', row.session)}
-      </Box>
-      {under(row.text)}
-      {under(row.waitsFor === '' ? '' : t.waitsFor(row.waitsFor))}
-    </Box>
-  )
-  const pending = (row: PendingRow) =>
-    title(row.session, row.when === '' ? '' : `${row.when} `, row.name, [row.text, mine(row.session)])
-  const names = (rows: readonly NameRow[], count: number) => (
-    <Box flexWrap="wrap" columnGap={2}>
-      {rows.map(row => (
-        <Button key={`go:${row.session}`} plain dimColor onPress={() => act($, self, 'go', row.session)}>
-          {cut(row.name, 24)}
-        </Button>
-      ))}
-      {rest(count, rows.length)}
-    </Box>
-  )
-
-  return (
-    <Box flexDirection="column" rowGap={1}>
-      <Box flexDirection="column">
-        {head(t.need, q.counts.need)}
-        {q.need.length === 0 && <Text dimColor>{t.nothing}</Text>}
-        {q.need.map(need)}
-        {rest(q.counts.need, q.need.length)}
-      </Box>
-      {q.todo.length > 0 && (
-        <Box flexDirection="column">
-          {head(t.todo, q.counts.todo)}
-          {q.todo.map(todo)}
-          {rest(q.counts.todo, q.todo.length)}
-        </Box>
-      )}
-      {q.pending.length > 0 && (
-        <Box flexDirection="column">
-          {head(t.pending, q.counts.pending)}
-          {q.pending.map(pending)}
-          {rest(q.counts.pending, q.pending.length)}
-        </Box>
-      )}
-      {q.working.length > 0 && (
-        <Box flexDirection="column">
-          {head(t.working, q.counts.working)}
-          {names(q.working, q.counts.working)}
-        </Box>
-      )}
-      {q.free.length > 0 && (
-        <Box flexDirection="column">
-          {head(t.free, q.counts.free)}
-          {names(q.free, q.counts.free)}
-        </Box>
-      )}
-    </Box>
-  )
-}
+  e: { surface: string; props: { bodyColumns: number } },
+  ui: Ui,
+): Draw => ({
+  ui,
+  t: self.t,
+  surface: e.surface,
+  columns: e.props.bodyColumns,
+  press: (verb: Verb, session: string) => void act($, self, verb, session),
+})
 
 export const register: Register = (on, options) => {
   const self: Self = {
@@ -594,12 +444,10 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     notice($, self, e)
-    const ui = $.ui.resolve(e)
+    const d = drawing($, self, e, $.ui.resolve(e) as Ui)
     const q = await read($, queue)
 
-    return e.props.placement === 'widget'
-      ? glance(self, ui, q, e.props.bodyColumns)
-      : full($, self, ui, q, e.props.bodyColumns)
+    return e.props.placement === 'widget' ? glance(d, q) : pane(d, q)
   })
 
   // The row above the prompt: shown while another session needs the user
@@ -608,28 +456,8 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     notice($, self, e)
     const q = await read($, queue)
-    const top = q.need.find(row => row.session === q.top) ?? q.need[0]
+    const row = e.props.hasSurvey ? null : band(drawing($, self, e, $.ui.resolve(e) as Ui), q, e.props.bodyColumns)
 
-    if (e.props.hasSurvey || q.off !== '' || top === undefined || top.session === q.me) {
-      return next(e)
-    }
-    const { Box, Text, Button } = $.ui.resolve(e)
-    const lead = `${TITLE} · ${t.needYou(q.counts.need)} · ${t.next}: `
-    const name = cut(top.name, 24)
-    // The button takes its label, two brackets and two spaces, and a gap.
-    const room = e.props.bodyColumns - lead.length - name.length - t.go.length - 7
-
-    return (
-      <Box columnGap={1}>
-        <Text wrap="truncate-end">
-          <Text dimColor>{lead}</Text>
-          <Text bold>{name}</Text>
-          {room > 4 && top.text !== '' && <Text dimColor>{`: ${cut(top.text, room)}`}</Text>}
-        </Text>
-        <Button key="next" onPress={() => act($, self, 'go', top.session)}>
-          {t.go}
-        </Button>
-      </Box>
-    )
+    return row ?? next(e)
   })
 }

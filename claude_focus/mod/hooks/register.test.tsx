@@ -64,9 +64,14 @@ const row = (session: string, name: string, kind: string, text: string, more: ob
 /** A queue.json as the engine writes it: `notes` needs the user most, this
  *  session is second. `top` names the session that go goes to. */
 const queueFile = (top: string = NOTES, at: number = NOW - 1000, version: number = 1) => {
-  const notes = row(NOTES, 'notes', 'decision', 'Send the offer?', { priority: 70.3, dialog: true })
+  const notes = row(NOTES, 'notes', 'decision', 'Send the offer?', {
+    priority: 70.3,
+    dialog: true,
+    waiting_since: NOW - 2 * 3_600_000,
+  })
   const mine = row(ME, 'site', 'question', 'Which domain?', {
     priority: 55.4,
+    waiting_since: NOW - 20 * 60_000,
     wake_up: { reason: 'the deploy finished', why_not: 'Claude Desktop takes no typed message' },
   })
   const need = top === ME ? [mine, notes] : [notes, mine]
@@ -79,7 +84,12 @@ const queueFile = (top: string = NOTES, at: number = NOW - 1000, version: number
     top,
     sections: {
       need,
-      todo: [row(OFFER, 'offer', 'your task', 'Review and send the draft', { waits_for: 'a reply to the mail' })],
+      todo: [
+        row(OFFER, 'offer', 'your task', 'Review and send the draft', {
+          waits_for: 'a reply to the mail',
+          waiting_since: NOW - 30 * 60_000,
+        }),
+      ],
       pending: [row(REPORT, 'report', 'wait', 'the build', { wake: NOW + 26 * 3_600_000 })],
       working: [row(TESTS, 'tests', 'busy', '')],
       free: [],
@@ -178,52 +188,117 @@ const world = (on: On, files: Record<string, string> = {}, can: Can = {}) => {
 
 const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
 
-test('the pane draws the queue file, on every surface', async ($, on) => {
-  world(on, { [QUEUE]: queueFile() })
+/** Every element of a drawn tree, outermost first. A `hover` stands beside
+ *  the element's props there (a found element does not carry it). */
+type Drawn = { type?: string; props?: Record<string, unknown>; hover?: Record<string, unknown>; children?: unknown[] }
+const elements = (node: unknown): Drawn[] => {
+  if (typeof node !== 'object' || node === null) {
+    return []
+  }
+  const element = node as Drawn
+
+  return [element, ...(Array.isArray(element.children) ? element.children.flatMap(elements) : [])]
+}
+
+test('the pane draws every item as a card, on every surface', async ($, on) => {
+  const { ran } = world(on, { [QUEUE]: queueFile() })
   await $.session.start(START)
 
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
 
-    expect((await ui.find({ type: 'Text', text: /NEED YOU/ }))?.text).toBe('NEED YOU (2)')
-    // Priority rounded, name, kind, and the open dialog.
-    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · dialog open')
+    await ui.drawn() // the surface takes the tree as it is
+    // The request is the main line; the card's last line ends in the button that goes there.
     expect(await ui.find({ type: 'Text', text: 'Send the offer?' })).toBeDefined()
-    // The row of the session the pane runs in, and its wake-up that was not sent.
-    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · question · this session')
-    expect(await ui.find({ type: 'Text', text: 'wake-up not sent: the deploy finished' })).toBeDefined()
-    expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('done')
-    expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('snooze 1h')
-
-    expect((await ui.find({ type: 'Text', text: /YOUR TO-DOS/ }))?.text).toBe('YOUR TO-DOS (1)')
-    expect((await ui.find({ key: `go:${OFFER}` }))?.text).toBe('offer · your task')
-    expect(await ui.find({ type: 'Text', text: 'waits for a reply to the mail' })).toBeDefined()
-    // A to-do has no snooze, and a pending row no action at all.
-    expect(await ui.find({ key: `snooze:${OFFER}` })).toBeUndefined()
-    expect((await ui.find({ key: `go:${REPORT}` }))?.text).toMatch(/^\S+ \d\d:\d\d report · the build$/)
-    expect(await ui.find({ key: `done:${REPORT}` })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: /WORKING/ }))?.text).toBe('WORKING (1)')
-    expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe('tests')
-    // An empty section has no heading.
-    expect(await ui.find({ type: 'Text', text: /FREE/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: 'Which domain?' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Review and send the draft' })).toBeDefined()
+    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('Go →')
+    ran.length = 0
+    await ui.press({ key: `go:${ME}` })
+    await ui.press({ key: `go:${OFFER}` })
+    expect(ran).toEqual([
+      ['claude-focus', 'go', ME],
+      ['claude-focus', 'go', OFFER],
+    ])
+    expect(await ui.find({ type: 'Text', text: /^site/ })).toBeDefined() // the name, a Text of its own
+    // Headings with their counts.
+    expect((await ui.find({ type: 'Text', text: /^NEED YOU/ }))?.text).toBe('NEED YOU · 2')
+    expect((await ui.find({ type: 'Text', text: /^YOUR TO-DOS/ }))?.text).toBe('YOUR TO-DOS · 1')
+    expect((await ui.find({ type: 'Text', text: /^PENDING/ }))?.text).toBe('PENDING · 1')
+    // WORKING and FREE: one line, no list.
+    expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING 1: tests')
+    expect(await ui.find({ key: `go:${TESTS}` })).toBeUndefined()
+    // How long each has waited, what it is (dim), the dialog, the wake-up that was not sent.
+    expect(await ui.find({ type: 'Text', text: 'waits 2h' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'waits 20m' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /decision · dialog open/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /wake-up not sent: the deploy finished/ })).toBeDefined()
+    // The priority as a bar: a drawing where the surface has one; a to-do has none.
+    if (surface === 'desktop') {
+      const bars = await ui.findAll({ type: 'Svg' })
+      expect(bars.map(found => found.props.alt)).toEqual(['priority 70', 'priority 55'])
+      expect(String(bars[0]?.props.source)).toContain('#d97757') // high and a dialog: the accent
+      expect(String(bars[1]?.props.source)).not.toContain('#d97757')
+    } else {
+      expect(await ui.find({ type: 'Text', text: '▰▰▰▱▱' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: '▰▰▰▰▱' })).toBeDefined()
+    }
+    // done and snooze show on every card, as two quiet buttons: never hidden until the
+    // pointer comes, which Claude Desktop 6.28899 does not apply.
+    const drawn = elements(await ui.drawn())
+    expect(drawn.filter(element => element.props?.display === 'none')).toHaveLength(0)
+    const done = drawn.find(element => element.props?.key === `done:${ME}`)
+    expect([done?.props?.plain, done?.props?.dimColor]).toEqual([true, true])
+    expect((await ui.find({ key: `done:${ME}` }))?.text).toBe('✓')
+    expect((await ui.find({ key: `snooze:${ME}` }))?.text).toBe('+1h')
+    expect(await ui.find({ key: `snooze:${OFFER}` })).toBeUndefined() // a to-do has no snooze
+    expect(await ui.find({ key: `done:${REPORT}` })).toBeUndefined() // a pending row has no actions
+    // A card has a border, the accent where it matters; it lights under the pointer where the
+    // surface does that.
+    const card = drawn.find(element => element.props?.key === `row:${NOTES}`)
+    expect([card?.props?.borderStyle, card?.props?.borderColor]).toEqual(['round', 'claude'])
+    expect(drawn.find(element => element.props?.key === `row:${ME}`)?.props?.borderColor).not.toBe('claude')
+    expect(card?.hover?.backgroundColor === undefined).toBe(surface === 'terminal')
     await ui.unmount()
   }
 })
 
-test('a narrow pane cuts a long name and keeps the row on one line', async ($, on) => {
+test('a pane with nothing in NEED YOU says so in one line', async ($, on) => {
+  const quiet = JSON.parse(queueFile())
+  quiet.sections.need = []
+  world(on, { [QUEUE]: JSON.stringify(quiet) })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await ui.find({ type: 'Text', text: 'Nothing needs you now.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^NEED YOU/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Review and send the draft' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a session in Claude Desktop shows with the name its sidebar shows', async ($, on) => {
+  const named = JSON.parse(queueFile())
+  named.sections.need[0].title = 'Late check-out on Saturday'
+  world(on, { [QUEUE]: JSON.stringify(named) })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await ui.find({ type: 'Text', text: /^Late check-out on Saturday/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^notes/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a narrow pane on the terminal cuts a long name', async ($, on) => {
   const long = JSON.parse(queueFile())
   long.sections.need[0].name = 'a-session-with-a-very-long-name-that-does-not-fit'
   world(on, { [QUEUE]: JSON.stringify(long) })
   await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 24 } })
+  // Beside the waiting time and the two actions, at least 8 cells are left for the name.
+  const name = (await ui.find({ type: 'Text', text: /^a-sess/ }))?.text ?? ''
 
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, bodyColumns: 24 } })
-    const title = (await ui.find({ key: `go:${NOTES}` }))?.text ?? ''
-
-    expect(title.startsWith('70 a-sessio…')).toBe(true)
-    expect(title.length <= 24).toBe(true)
-    await ui.unmount()
-  }
+  expect(name).toBe('a-sessi…')
+  await ui.unmount()
 })
 
 test('a press runs the command for that session and toasts what it printed', async ($, on) => {
@@ -502,17 +577,22 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...PANE, surface })
 
-    expect((await ui.find({ type: 'Text', text: /ČAKAJO NATE/ }))?.text).toBe('ČAKAJO NATE (2)')
-    expect((await ui.find({ type: 'Text', text: /TVOJE NALOGE/ }))?.text).toBe('TVOJE NALOGE (1)')
-    expect((await ui.find({ type: 'Text', text: /^ČAKAJO \(/ }))?.text).toBe('ČAKAJO (1)')
-    expect((await ui.find({ type: 'Text', text: /DELAJO/ }))?.text).toBe('DELAJO (1)')
-    expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('opravljeno')
-    expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('odloži 1 h')
-    // The kinds are words too; the English pane shows their codes (the first test).
-    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · vprašanje · ta seja')
-    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · odločitev · odprt dialog')
-    expect((await ui.find({ key: `go:${OFFER}` }))?.text).toBe('offer · tvoja naloga')
-    expect(await ui.find({ type: 'Text', text: 'čaka na: a reply to the mail' })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^ČAKAJO NATE/ }))?.text).toBe('ČAKAJO NATE · 2')
+    expect((await ui.find({ type: 'Text', text: /^TVOJE NALOGE/ }))?.text).toBe('TVOJE NALOGE · 1')
+    expect((await ui.find({ type: 'Text', text: /^ČAKAJO ·/ }))?.text).toBe('ČAKAJO · 1')
+    expect((await ui.find({ type: 'Text', text: /^DELAJO/ }))?.text).toBe('DELAJO 1: tests')
+    expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('✓')
+    expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('+1 h')
+    // The kinds are words too; the English pane shows their codes (the card test).
+    expect(await ui.find({ type: 'Text', text: /odločitev · odprt dialog/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /odprt dialog · ta seja|bujenje ni poslano/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'tvoja naloga · čaka na: a reply to the mail' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'čaka 2 h' })).toBeDefined()
+    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('Pojdi →')
+    expect(await ui.find({ type: 'Text', text: 'čaka 20 min' })).toBeDefined()
+    if (surface === 'desktop') {
+      expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('prioriteta 70')
+    }
     await ui.unmount()
 
     const band = await $.ui.mount({ ...BAND, surface })
@@ -573,9 +653,11 @@ test('a pane the desktop app shows as a widget draws a glance without buttons', 
     props: { ...PANE.props, placement: 'widget', anchoredEdges: ['bottom', 'right'] },
   })
 
-  expect(await ui.find({ type: 'Text', text: 'claude-focus · 2 need you' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'next: notes: Send the offer?' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '1 to-do' })).toBeDefined()
+  // The next session's request, its name, and how many need the user: nothing else.
+  expect(await ui.find({ type: 'Text', text: 'NEXT · 2 need you' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Send the offer?' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'notes' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text' })).toHaveLength(3)
   expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
   await ui.unmount()
 })
@@ -647,7 +729,7 @@ test('on Windows the files are under USERPROFILE, with backslashes, and move run
   expect(JSON.parse(disk.get(`${home}\\.claude-focus\\mod\\${ME}.json`) ?? '').session).toBe(ME)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · dialog open')
+  expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('Go →')
   await ui.unmount()
 })
 
@@ -664,3 +746,4 @@ test('the command opens the pane and asks for the keyboard', async ($, on) => {
   expect(opened).toEqual([{ id: 'queue', title: 'claude-focus', focus: true }])
   expect(answer).toEqual({ text: 'The claude-focus pane is open.', isTextDisplayOnly: true })
 })
+

@@ -14,17 +14,24 @@ command.
 
 **The pane.** The sections of the focus screen, short:
 
-- NEED YOU: the priority, the session's name, what kind of request it is, and
-  its one line. It marks an open dialog, a wake-up that could not be sent, and
-  the session that the pane runs in ("this session").
-- YOUR TO-DOS: the name, the task, and what the session waits for meanwhile.
-- PENDING: the name, when it wakes (the time today, else the day), and what
-  it waits for.
-- WORKING and FREE: the names.
+- NEED YOU: a card for each session. Its first line holds the priority as a
+  bar (grey, in the accent colour when it is high or a dialog is open), the
+  session's name as Claude Desktop's sidebar shows it, how long it has waited,
+  and two small buttons: ✓ (done) and +1 h (snooze for an hour). Under it, the
+  request, on up to two lines; then what kind of request it is, an open dialog,
+  a wake-up that could not be sent, "this session", and the button "Go →".
+  A card that needs you most has a border in the accent colour.
+- YOUR TO-DOS: a card each, as above, without the bar and without +1 h; its
+  caption says what the session waits for meanwhile.
+- PENDING: one line each: when it wakes (the time today, else the day), the
+  name, which goes there, and what it waits for.
+- WORKING and FREE: one line with their counts and names.
 
-Each row is a button that goes to its session (`claude-focus go <session>`).
-NEED YOU and YOUR TO-DOS rows also have "done", and NEED YOU rows "snooze 1h".
-What the command prints shows for a few seconds.
+"Go →" and a pending session's name run `claude-focus go <session>`; ✓ and
++1 h run `claude-focus done` and `snooze <session> +1h`. What the command
+prints shows for a few seconds. The buttons always show: hiding them until
+the pointer is over a card is not possible in Claude Desktop 6.28899, which
+does not apply a Box's `hover`.
 
 Type `/claude-focus` (or `/queue`) to open the pane. (`/focus` is a command of
 Claude Code's own.) Where a pane opens beside the conversation (the desktop
@@ -60,6 +67,9 @@ Set them when you install the plugin, or later in `/config`.
   words, and the kinds of rows (`decision` shows as "odločitev"). A row's
   line and a wake-up's reason come from the engine: claude-focus's own
   setting `"language"` in its `config.json` puts those into Slovenian.
+
+A change through `claude plugin configure` reloads the plugin in the sessions
+that run, which write one line about it into their conversation.
 
 ## Files
 

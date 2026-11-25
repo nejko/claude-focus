@@ -94,7 +94,13 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
         )
       : []
   }
-  const name = (row: Json) => line(row.name, 60) || '?'
+  // A session in Claude Desktop goes by the name the app's sidebar shows.
+  const name = (row: Json) => line(row.title, 60) || line(row.name, 60) || '?'
+  const waited = (row: Json) => {
+    const since = number(row.waiting_since)
+
+    return since === null ? '' : t.waited(Math.max(0, now - since))
+  }
   const names = (section: 'working' | 'free'): NameRow[] =>
     rows(section)
       .slice(0, NAMES)
@@ -113,6 +119,7 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
         priority: priority === null ? null : Math.round(priority),
         hasDialog: row.dialog === true,
         wakeUp: isObject(row.wake_up) ? line(row.wake_up.reason, 80) : null,
+        waited: waited(row),
       }
     })
   const todo: TodoRow[] = rows('todo')
@@ -123,6 +130,7 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
       kind: line(row.kind, 24),
       text: line(row.text),
       waitsFor: line(row.waits_for, 80),
+      waited: waited(row),
     }))
   const pending: PendingRow[] = rows('pending')
     .slice(0, ROWS)

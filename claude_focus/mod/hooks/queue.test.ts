@@ -80,10 +80,44 @@ test('view keeps what the drawings show and ignores what it does not know', () =
       priority: 71,
       hasDialog: true,
       wakeUp: null,
+      waited: '',
     },
-    { session: 'b', name: 'site', kind: 'question', text: 'x', priority: null, hasDialog: false, wakeUp: '' },
+    {
+      session: 'b',
+      name: 'site',
+      kind: 'question',
+      text: 'x',
+      priority: null,
+      hasDialog: false,
+      wakeUp: '',
+      waited: '',
+    },
   ])
   expect(q.pending).toEqual([{ session: 'c', name: 'report', when: '11:00', text: 'the build' }])
+})
+
+test('a row goes by the name Claude Desktop shows, and says how long it has waited', () => {
+  const q = view(
+    {
+      version: 1,
+      at: NOW,
+      top: 'a',
+      sections: {
+        need: [{ session: 'a', name: 'front-desk-3f', title: 'Late check-out', text: 'x', waiting_since: NOW - 2 * HOUR }],
+        todo: [{ session: 'b', name: 'invoices-9a', title: '', text: 'y', waiting_since: NOW - 5 * 60_000 }],
+        working: [{ session: 'c', name: 'linen-2c', title: 'Linen order' }],
+      },
+    },
+    'z',
+    NOW,
+    sl,
+  )
+
+  expect([q.need[0]?.name, q.need[0]?.waited]).toEqual(['Late check-out', 'čaka 2 h'])
+  expect([q.todo[0]?.name, q.todo[0]?.waited]).toEqual(['invoices-9a', 'čaka 5 min'])
+  expect(q.working[0]?.name).toBe('Linen order')
+  expect([en.waited(20_000), en.waited(90 * 60_000), en.waited(50 * HOUR)]).toEqual(['waits 1m', 'waits 1h', 'waits 2d'])
+  expect(sl.waited(50 * HOUR)).toBe('čaka 2 d')
 })
 
 test('view gives no rows for a file that no engine keeps', () => {

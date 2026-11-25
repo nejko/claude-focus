@@ -9,7 +9,7 @@ export type Texts = {
   pending: string
   working: string
   free: string
-  /** The two small actions of a row. */
+  /** The two quiet actions of a card, as drawn: done, and snooze for an hour. */
   done: string
   snooze: string
   /** Marks on a row. */
@@ -42,6 +42,27 @@ export type Texts = {
   date: (day: number, month: number) => string
   /** A row's kind, a code in the queue file (snapshot.py: kind), as a word. */
   kind: (code: string) => string
+  /** Over the session that needs the user most, in the widget. */
+  kicker: string
+  /** A card's button that goes to its session. */
+  goNow: string
+  /** How long a row has waited for the user, from milliseconds. */
+  waited: (ms: number) => string
+  /** What the priority bar says to a reader that cannot see it. */
+  priority: (value: number) => string
+}
+
+/** A length of time, short: under an hour in minutes, under two days in
+ *  hours, else in days; at least a minute. */
+const span = (ms: number, minutes: string, hours: string, days: string) => {
+  const minute = Math.max(1, Math.floor(ms / 60_000))
+
+  if (minute < 60) {
+    return `${minute}${minutes}`
+  }
+  const hour = Math.floor(minute / 60)
+
+  return hour < 48 ? `${hour}${hours}` : `${Math.floor(hour / 24)}${days}`
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -52,8 +73,8 @@ const en: Texts = {
   pending: 'PENDING',
   working: 'WORKING',
   free: 'FREE',
-  done: 'done',
-  snooze: 'snooze 1h',
+  done: '✓',
+  snooze: '+1h',
   me: 'this session',
   dialog: 'dialog open',
   wakeUp: 'wake-up not sent',
@@ -79,6 +100,10 @@ const en: Texts = {
   days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   date: (day, month) => `${day} ${MONTHS[month] ?? ''}`,
   kind: code => code,
+  kicker: 'NEXT',
+  goNow: 'Go',
+  waited: ms => `waits ${span(ms, 'm', 'h', 'd')}`,
+  priority: value => `priority ${value}`,
 }
 
 /** The kinds that the queue file names, in Slovenian. A code that is not
@@ -109,13 +134,13 @@ const sl: Texts = {
   pending: 'ČAKAJO',
   working: 'DELAJO',
   free: 'PROSTE',
-  done: 'opravljeno',
-  snooze: 'odloži 1 h',
+  done: '✓',
+  snooze: '+1 h',
   me: 'ta seja',
   dialog: 'odprt dialog',
   wakeUp: 'bujenje ni poslano',
   waitsFor: what => `čaka na: ${what}`,
-  nothing: 'Zdaj nič ne čaka nate.',
+  nothing: 'Nič te ne potrebuje.',
   more: n => `in še ${n}`,
   needYou: n => `čakajo nate: ${n}`,
   todos: n => `tvoje naloge: ${n}`,
@@ -136,6 +161,10 @@ const sl: Texts = {
   days: ['ned', 'pon', 'tor', 'sre', 'čet', 'pet', 'sob'],
   date: (day, month) => `${day}. ${month + 1}.`,
   kind: code => KINDS_SL[code] ?? code,
+  kicker: 'NASLEDNJA',
+  goNow: 'Pojdi',
+  waited: ms => `čaka ${span(ms, ' min', ' h', ' d')}`,
+  priority: value => `prioriteta ${value}`,
 }
 
 export const texts = (language: unknown): Texts => (language === 'sl' ? sl : en)
