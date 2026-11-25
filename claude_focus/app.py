@@ -15,7 +15,7 @@ from . import costs, folders, look
 from . import pending as pend
 from . import queue as q
 from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, system, terminal
-from . import themes, update, watch
+from . import desktop, snapshot, themes, update, watch
 from . import health
 from . import sleep as sleeping
 from . import tabname, wakefail
@@ -46,6 +46,7 @@ SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose s
 REDRAW_EVERY_S = 300      # at most one Ctrl-L (a full redraw) per session in this long (_readable)
 EVENT_PAUSE = 0.3         # seconds: a burst of terminal or file events (watch_events, watch.py) makes one poll
 TERMINAL_CHECK = 60       # seconds between two looks of the service at which terminal runs the sessions
+TERMINAL_CHECK_DESKTOP = 5  # the same while it drives no terminal (desktop.Bridge): one that starts takes over soon
 
 KIND_LABEL = {"decision": "decision", "action": "action", "login": "login",
               "review": "review", "info": "info", "nothing": "nothing"}
@@ -258,6 +259,8 @@ class App:
         self.engine = None        # engine lock file while this process is the engine
         self.remote = {}          # the other engine's status (engine.json) when we are a view
         self.last_status = None
+        self.last_queue = None    # what queue.json holds (snapshot.py), as this engine wrote it
+        self.queue_error = None   # why the last write of queue.json failed (logged once)
         self.wake = asyncio.Event()
         self.poll_now = asyncio.Event()  # set by terminal and file events: poll before poll_seconds pass
         self.polled = False
@@ -364,6 +367,7 @@ class App:
             self._schedule_scores(state)
             await self._index_tick()
             self._write_status()
+            self._write_queue()
             if self.cfg["herdr_sidebar"] and self.bridge.sidebar:
                 await self.bridge.report(self._marks())
         else:
@@ -540,6 +544,41 @@ class App:
                 json.dump(dict(status, at=int(time.time())), f)
             system.replace(tmp, STATUS_FILE)
 
+    def host_of(self, s):
+        """(where a session runs, Claude Desktop's id of it or None), for a
+        view outside this program (snapshot.py)."""
+        if s.get("asleep"):
+            return "asleep", None
+        if self.pane_of(s):
+            return "terminal", None
+        desk = desktop.session_id(s)
+        if desk:
+            return "desktop", desk
+        return ("background" if s.get("jobId") or s.get("id") else "none"), None
+
+    def queue_doc(self):
+        """The queue as queue.json holds it (snapshot.py). "engine" names the
+        process that runs the queue: this one, or the one whose status a view reads."""
+        me = {"pid": os.getpid(), "mode": "service" if self.headless else "window"}
+        engine = me if self.engine else {k: self.remote.get(k) for k in ("pid", "mode")}
+        return snapshot.build(self.view, self.host_of, dict(engine, terminal=self.bridge.name))
+
+    def _write_queue(self):
+        """The engine keeps queue.json: written when the queue changed, and
+        every snapshot.HEARTBEAT s, so a reader sees that the engine runs."""
+        doc = self.queue_doc()
+        last = self.last_queue
+        if not snapshot.changed(doc, last) and doc["at"] - last["at"] < snapshot.HEARTBEAT * 1000:
+            return
+        try:
+            snapshot.write(doc)
+        except OSError as ex:  # a reader holds the file (Windows), a full disk: the next poll tries again
+            if self.queue_error != repr(ex):
+                store.log(f"queue.json not written: {ex!r}")
+            self.queue_error = repr(ex)
+            return
+        self.last_queue, self.queue_error = doc, None
+
     def _read_status(self):
         try:
             with open(STATUS_FILE, encoding="utf-8") as f:
@@ -678,6 +717,17 @@ class App:
         if s.get("asleep"):
             return None
         return self.bridge.pane_of(s)
+
+    def desktop_of(self, s):
+        """Claude Desktop's id of a session that runs there and has no pane
+        (desktop.py), else None: Enter goes to it with a link."""
+        if s.get("asleep") or self.pane_of(s):
+            return None
+        return desktop.session_id(s)
+
+    def no_pane(self, s):
+        """Why nothing can be typed into a session without a pane."""
+        return desktop.NO_TYPING if desktop.hosted(s) else f"no {self.bridge.label} pane"
 
     @staticmethod
     def sleeping_pane(s):
@@ -902,7 +952,7 @@ class App:
         elif not pane and (s.get("jobId") or s.get("kind") == "bg") and s["status"] in q.AT_PROMPT:
             ok, why = await self._wake_background(s, msg)
         elif not pane:
-            ok, why = False, f"no {self.bridge.label} pane"
+            ok, why = False, self.no_pane(s)
         elif s["status"] not in q.AT_PROMPT:
             ok, why = False, ("the session waits on a question" if s["status"] == "waiting"
                               else f"the session is not at its prompt (status {s['status']})")
@@ -1420,6 +1470,20 @@ class App:
                 return sec, v[sec][0]
         return None, None
 
+    def select(self, ref):
+        """Select the row of the session that ref names: its session id, the
+        start of it (6 characters or more), or its name. Returns None, or why
+        not; `claude-focus go|done|snooze <session>` name a row this way."""
+        rows = [i["s"] for sec, i in self.rows() if sec != "terminals"]
+        hits = [s for s in rows if s["sessionId"] == ref] or \
+               [s for s in rows if len(ref) >= 6 and s["sessionId"].startswith(ref)] or \
+               [s for s in rows if s.get("name") == ref]
+        if len(hits) != 1:
+            return (f"no session {ref!r} in the queue" if not hits else
+                    f"{len(hits)} sessions match {ref!r}: name it by its session id")
+        self.sel = hits[0]["key"]
+        return None
+
     def move(self, delta):
         """Select the next (delta 1) or previous (-1) row. The list wraps:
         down from the last row goes to the first, up from the first to the last."""
@@ -1455,6 +1519,10 @@ class App:
         pane = self.pane_of(s)
         if sec == "todo" and item.get("ask_q") and pane:
             await self.deliver_ask(s, pane, item["ask_q"])
+        desk = self.desktop_of(s)
+        if desk:
+            await self.go_desktop(s, desk, item.get("ask_q") if sec == "todo" else None)
+            return
         job = s.get("jobId") or s.get("id")
         if not pane and job:
             # A background session (/bg) has no pane: attach it in a new window (a new herdr tab).
@@ -1473,6 +1541,32 @@ class App:
         if await self.bridge.go(pane, zoom=self.cfg["zoom"]) and before:
             self.answer_watch = self._spawn(
                 self._guard("answer watch", self._return_after_answer(s, pane, *before)))
+
+    async def go_desktop(self, s, desk, ask=None):
+        """Enter on a session that Claude Desktop hosts: Desktop opens it for a
+        link (desktop.go) and comes to the front. Nothing can be typed there,
+        so a queued question is not passed on: the user asks for it."""
+        ok, why = await asyncio.get_event_loop().run_in_executor(None, desktop.go, desk)
+        if not ok:
+            self.flash(f"{s.get('name')}: Claude Desktop did not open it ({why}).", 10)
+            return
+        self.sel = None  # after this, the highlight is on the top of the queue again
+        store.log(f"go {s.get('name')}: opened in Claude Desktop")
+        # Desktop does not say which session the user looks at, so going there
+        # from the queue is what counts as seeing it (state "seen", _note_seen;
+        # the to-do "read its answer", _answer_seen).
+        sid, now, ended = s["sessionId"], int(time.time() * 1000), q.turn_ended(s)
+
+        def fn(st):
+            st.setdefault("seen", {})[sid] = now
+            st.setdefault("seen_since", now)
+            rec = st.get("pending", {}).get(sid)
+            if rec and ended and rec.get("needs_auto") and not rec.get("needs_done"):
+                rec["needs_done"] = True
+        store.update_state(fn)
+        if ask:
+            self.flash(f"{s.get('name')} is open in Claude Desktop. Tell it to ask its queued question "
+                       f"{ask['id']} (claude-focus ask --show).", 12)
 
     async def deliver_ask(self, s, pane, rec):
         """Enter on a queued question: the user is here, so type that into the
@@ -1784,6 +1878,7 @@ class App:
         why = ("it is working; close it when its turn has ended" if s["status"] == "busy" else
                "it asks you a question; answer it first" if s["status"] == "waiting" else
                "its background shells still run" if s["status"] == "shell" else
+               "it runs in Claude Desktop; archive it there" if self.desktop_of(s) else
                f"it has no {self.bridge.label} pane" if not self.pane_of(s) else None)
         if why:
             self.flash(f"{s.get('name')}: not closed, {why}.")
@@ -2164,7 +2259,8 @@ class App:
         if s.get("asleep"):
             tags.append(f"{dim}☾ waking{R}" if s["asleep"].get("waking") else f"{dim}☾ asleep{R}")
         elif not self.pane_of(s):
-            tags.append(f"{dim}background session{R}" if s.get("jobId") or s.get("id")
+            tags.append(f"{dim}desktop{R}" if self.desktop_of(s)  # Enter opens it in Claude Desktop
+                        else f"{dim}background session{R}" if s.get("jobId") or s.get("id")
                         else f"{alert}no pane{R}")
         if item["e"].get("keep_awake"):
             tags.append(f"{dim}☀ kept awake{R}")
@@ -2640,7 +2736,7 @@ class App:
         sessions run there, see terminal.detect), exit, and launchd starts
         the service again on that one."""
         while True:
-            await asyncio.sleep(TERMINAL_CHECK)
+            await asyncio.sleep(TERMINAL_CHECK_DESKTOP if self.bridge.name == terminal.DESKTOP else TERMINAL_CHECK)
             kind = await asyncio.get_event_loop().run_in_executor(
                 None, lambda: terminal.detect(current=self.bridge.name))
             if kind and kind != self.bridge.name:

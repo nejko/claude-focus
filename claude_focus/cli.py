@@ -32,7 +32,8 @@ def print_queue(app):
     print(f"WORKING ({len(v['working'])}): " + ", ".join(i["s"].get("name", "?") for i in v["working"]))
 
 
-def cmd_list():
+def cmd_list(as_json=False):
+    """Print the queue once; with --json, as queue.json holds it (snapshot.py)."""
     import asyncio
 
     from .app import App
@@ -47,15 +48,21 @@ def cmd_list():
                 break
             await asyncio.sleep(1)
         await app.poll()
-        print_queue(app)
+        if as_json:
+            print(json.dumps(app.queue_doc(), ensure_ascii=False, indent=2))
+        else:
+            print_queue(app)
 
     terminal.run(run)
 
 
-def cmd_go():
+def cmd_go(ref=None):
     """Go to the session at the top of the queue (a herdr key runs this; in
-    iTerm2, the hotkey "hotkey_go" of a focus window does the same)."""
+    iTerm2, the hotkey "hotkey_go" of a focus window does the same), or to
+    the session that ref names (App.select). Exit status 1: no such session."""
     from .app import App
+
+    found = []
 
     async def run(bridge):
         app = App(bridge, passive=True)
@@ -63,8 +70,14 @@ def cmd_go():
         store.ensure()
         await bridge.start()
         await app.poll()
-        if app.selected() == (None, None):
+        missing = app.select(ref) if ref else None
+        found.append(not missing)
+        if missing:
+            app.flash(missing)
+        elif app.selected() == (None, None):
             app.flash("Nothing needs you now.")
+        elif ref:
+            await app.go_selected()
         else:
             await app.go_top()
         if app.msg:
@@ -72,6 +85,47 @@ def cmd_go():
             await bridge.notify(app.msg)
 
     terminal.run(run)
+    sys.exit(0 if found == [True] else 1)
+
+
+def cmd_mark(action, argv):
+    """done <session> and snooze <session> <when> [note]: what the keys d and
+    s do in the focus screen, for a view outside it (the pane in Claude
+    Desktop). They change only the state, so they need no terminal.
+    Exit status 1: no such session, or a time that cannot be read."""
+    import asyncio
+    import datetime as dt
+
+    from . import desktop
+    from . import queue as q
+    from .app import App
+
+    usage = (f"usage: claude-focus {action} <session>" + (" <HH:MM | +2h | YYYY-MM-DD HH:MM> [note]"
+                                                          if action == "snooze" else "")
+             + "\n<session>: a session id (or its first 6 characters or more), or a session's name")
+    if len(argv) < (2 if action == "snooze" else 1) or (action == "done" and len(argv) > 1):
+        sys.exit(usage)
+    when = None
+    if action == "snooze":
+        when = q.parse_when(argv[1], dt.datetime.now())
+        if not when or when <= dt.datetime.now():
+            sys.exit(f"claude-focus snooze: cannot read a future time from {argv[1]!r}\n{usage}")
+
+    async def run():
+        app = App(desktop.Bridge(), passive=True)
+        store.ensure()
+        await app.poll()
+        missing = app.select(argv[0])
+        if missing:
+            app.flash(missing)
+        elif action == "done":
+            app.dismiss()
+        else:
+            app.snooze(when, " ".join(argv[2:]) or f"snoozed until {argv[1]}")
+        print(app.msg)
+        return 1 if missing else 0
+
+    sys.exit(asyncio.run(run()))
 
 
 def cmd_show():
@@ -79,6 +133,10 @@ def cmd_show():
     from .app import show_focus
 
     async def run(bridge):
+        if bridge.name == terminal.DESKTOP:
+            print("No terminal runs the sessions, so there is no window to bring to the front: "
+                  "run `claude-focus` in any terminal.")
+            return
         await bridge.start()
         await bridge.refresh()
         await show_focus(bridge)
@@ -458,9 +516,10 @@ iterm_running = terminal.iterm_running
 
 def cmd_daemon():
     """The background service (launchd runs this). It waits for a terminal
-    (terminal.detect: herdr or iTerm2), then runs the engine: scoring, waker,
-    hotkeys. When that terminal quits, or the sessions move to the other one,
-    it exits and launchd starts it again."""
+    (terminal.detect: herdr or iTerm2; without either, for Claude Desktop to
+    host a session), then runs the engine: scoring, waker, hotkeys. When that
+    terminal quits, or the sessions move to the other one, it exits and
+    launchd starts it again."""
     from .app import App
 
     store.ensure()
@@ -604,10 +663,12 @@ def main():
     elif args[0] in ("--version", "-V"):
         from . import __version__
         print(f"claude-focus {__version__}")
-    elif args[0] == "list":
-        cmd_list()
-    elif args[0] == "go":
-        cmd_go()
+    elif args[0] == "list" and args[1:] in ([], ["--json"]):
+        cmd_list(as_json=bool(args[1:]))
+    elif args[0] == "go" and len(args) <= 2:
+        cmd_go(args[1] if args[1:] else None)
+    elif args[0] in ("done", "snooze"):
+        cmd_mark(args[0], args[1:])
     elif args[0] == "show":
         cmd_show()
     elif args[0] == "pending":
@@ -664,7 +725,8 @@ def main():
         from . import setup
         setup.uninstall(purge="--purge" in args)
     else:
-        print("usage: claude-focus [setup [--yes] [--dry-run] | uninstall [--purge] | list | go | show | "
+        print("usage: claude-focus [setup [--yes] [--dry-run] | uninstall [--purge] | list [--json] | go [<session>] | "
+              "done <session> | snooze <session> <when> [note] | show | "
               "pending --help | ask --help | search <words> | index | update [--detached] | restore [--dry-run] | reboot [--dry-run] | cost | "
               "status | install-daemon | uninstall-daemon | --version]")
         sys.exit(2)

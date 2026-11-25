@@ -219,6 +219,8 @@ class Setup:
         if sys.platform not in ("darwin", "win32"):
             sys.exit("claude-focus needs macOS or Windows, and herdr (or iTerm2 on macOS).")
         kind = terminal.detect()
+        if kind == terminal.DESKTOP:
+            kind = None  # setup sets a terminal up; a computer with Claude Desktop alone is not covered yet
         if kind is None:
             if os.path.exists("/Applications/iTerm.app"):
                 self.change("start iTerm2")

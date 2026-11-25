@@ -21,6 +21,13 @@ SHORT_REPLY = 60  # characters; shorter final replies fall back to the last repo
 
 
 SESSIONS_DIR = os.path.join(HOME, ".claude", "sessions")
+DESKTOP_ENTRYPOINT = "claude-desktop"  # the entrypoint of a process that Claude Desktop hosts (desktop.py)
+
+
+def registry():
+    """Every live row of ~/.claude/sessions as it is, also the rows that
+    list_sessions leaves out; None when the folder cannot be read."""
+    return _from_files()
 
 
 def _from_files():
@@ -88,6 +95,11 @@ def list_sessions(use_cli=False):
             continue  # moved to the background (/bg): its background job is the live row
         if (r.get("entrypoint") or "").startswith("sdk-"):
             continue  # a headless run (claude -p, Agent SDK) of a script: no pane, no one to answer
+        if r.get("entrypoint") == DESKTOP_ENTRYPOINT and not r.get("hostSessionId"):
+            # A process that Claude Desktop keeps ready for its next session: no
+            # session of Desktop's yet, so nothing the user can open (a row named
+            # after the home folder, like "ana-2d", for some seconds, 2026-11-25).
+            continue
 
         r["statusSince"] = _status_since(r)
         r["key"] = r["sessionId"]

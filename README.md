@@ -76,6 +76,10 @@ permission. The service looks again every minute and restarts on the other
 terminal when your sessions move there. `claude-focus status` says which
 terminal it uses, and whether it was detected or set in the config.
 
+When neither runs and Claude Desktop hosts sessions, the service runs
+without a terminal (see "Claude Desktop"). It looks every 5 s then, and
+restarts on a terminal that starts.
+
 ## Requirements
 
 - macOS, or Windows 11 with herdr (see "Windows").
@@ -184,8 +188,9 @@ link `bin/claude-focus` onto your PATH).
 ```sh
 claude-focus                  # the focus screen (in its own iTerm2 window or herdr tab)
 claude-focus setup            # set everything up, or check it again
-claude-focus list             # print the queue once
+claude-focus list             # print the queue once (--json: as queue.json holds it)
 claude-focus go               # go to the session at the top of the queue
+claude-focus go <session>     # go to that session; also done and snooze <session> (see "The queue for another view")
 claude-focus show             # bring the focus screen to the front, or open one
 claude-focus pending ...      # from inside a session: wait for something external
 claude-focus ask ...          # from inside a session: queue a question for you (see "Questions that do not block")
@@ -817,6 +822,79 @@ config when set, else the server of the pane it runs in
 (`~/.config/herdr/herdr.sock`). Sessions in another herdr session or on a
 remote machine show without a pane.
 
+## Claude Desktop
+
+Sessions in the Code tab of the Claude desktop app show in the queue like
+terminal sessions. Claude Code lists them in `~/.claude/sessions` with
+their status, so they are scored, they can set waits, and their questions
+reach NEED YOU. Such a row carries the tag `desktop`. Enter on it (and
+`claude-focus go`) opens that session in Claude Desktop and brings the app
+to the front, in a second or two.
+
+The desktop app gives no pane to read or to type into, so some things work
+differently for these sessions:
+
+- A wake-up is not typed into the session. It shows in NEED YOU as a
+  WAKE-UP that was not sent; go to the session and tell it to continue.
+- A question queued with `claude-focus ask` is not announced to the
+  session. After Enter, the focus screen tells you to ask the session for
+  it.
+- The app does not say which session you look at. Going to a session from
+  the queue counts as seeing it; opening it in the app by hand does not.
+- `x` does not close such a session. Archive it in the app.
+- The scorer reads the transcript alone, without the screen.
+
+claude-focus opens a session with a link,
+`claude://code/continue?session=<id>`. The app uses links of this kind
+itself, but they are not documented, so an update of the app can break the
+jump. A link reaches only the sessions of the account that the app is
+signed in to. Tested on macOS with Claude Desktop 6.6395, not yet on
+Windows.
+
+**Without a terminal.** When neither herdr nor iTerm2 runs and Claude
+Desktop hosts sessions, the service runs with no terminal at all
+(`claude-focus status` says so). Set `"terminal": "desktop"` to keep it
+that way. The focus screen then runs in any terminal window.
+`claude-focus setup` does not cover such a computer yet: it still sets up
+herdr or iTerm2.
+
+### The queue for another view
+
+The engine keeps the queue in `~/.claude-focus/queue.json`, for a view that
+is not the focus screen: a pane in Claude Desktop, a menu bar item, a
+script. It writes the file when the queue changes and at least every 30 s,
+so a file older than two minutes means that no engine runs.
+`claude-focus list --json` prints the same content once.
+
+```json
+{"version": 1, "at": 1795599495159,
+ "engine": {"pid": 4242, "mode": "service", "terminal": "iterm"},
+ "counts": {"need": 1, "todo": 0, "pending": 0, "working": 0, "free": 0},
+ "top": "8bcaa9e0-5209-47e0-888a-833be69c1c66",
+ "sections": {
+   "need": [{"session": "8bcaa9e0-5209-47e0-888a-833be69c1c66", "name": "offer",
+             "folder": "/Users/ana/offer", "status": "waiting", "since": 1795598903394,
+             "host": "desktop", "link": "claude://code/continue?session=local_b971f8e6",
+             "kind": "decision", "text": "Send the offer?", "priority": 70.3, "base": 70,
+             "waiting_since": 1795598903394, "scored": true, "dialog": true}],
+   "todo": [], "pending": [], "working": [], "free": []}}
+```
+
+`host` says where the session runs: `terminal`, `desktop`, `background`,
+`asleep` or `none`. `top` is the session that `claude-focus go` goes to.
+Times are Unix ms. `version` goes up when a field goes away or changes its
+meaning; a new field can come at any time. The docstring of
+`claude_focus/snapshot.py` lists every field.
+
+A view acts with three commands. Each takes a session id (or its first 6
+characters or more) or a session's name:
+
+```sh
+claude-focus go <session>            # go to it: its pane, or Claude Desktop
+claude-focus done <session>          # what d does in the focus screen
+claude-focus snooze <session> +2h    # what s does; also HH:MM or "YYYY-MM-DD HH:MM", then a note
+```
+
 ## Windows
 
 claude-focus runs on Windows 11 with herdr and Claude Code's native Windows
@@ -930,7 +1008,7 @@ focus screen opens again.
 | `scorer_parallel` | `4` | Sessions scored at the same time |
 | `poll_seconds` | `3` | How often the state is read at the latest; a change of a session's status is read at once |
 | `aging_points_per_hour`, `aging_max` | `0.15`, `10` | The bonus for waiting, added to the score; the sum stays at most 100, and at 100 the longer wait goes first |
-| `terminal` | `"auto"` | `"auto"`, `"iterm"` or `"herdr"` (see "Which terminal") |
+| `terminal` | `"auto"` | `"auto"`, `"iterm"`, `"herdr"` or `"desktop"` (see "Which terminal" and "Claude Desktop") |
 | `theme` | `"default"` | The focus screen's look, one of the themes in "Themes" (keys `t` and `T`) |
 | `zoom` | `true` | Maximize (in herdr: zoom) the pane on Enter |
 | `return_after_answer` | `true` | Come back after you answer a question |
@@ -964,6 +1042,8 @@ All under `~/.claude-focus/` (mode 700):
   always the whole previous iTerm2 run).
 - `engine.json`, `engine.lock`, `service.pid`, `service.log`: which process
   is the engine.
+- `queue.json`: the queue as the engine sees it now, for a view outside the
+  focus screen (see "The queue for another view").
 - `history.db`: the search over past sessions (see "Past sessions"): the
   text of your messages and Claude's replies, copied from the transcripts.
   Delete it at any time; the service builds it again.
@@ -1014,7 +1094,10 @@ Every 3 s it reads `~/.claude/sessions/<pid>.json`, the data behind
 prompt) or `idle`. Then it asks the terminal where each session's pane is
 (see "iTerm2 and herdr"). The terminal sits behind a bridge with the same
 methods for both: `claude_focus/iterm.py` and `claude_focus/herdr.py`, and
-`claude_focus/terminal.py` picks one.
+`claude_focus/terminal.py` picks one. A session that Claude Desktop hosts
+has no pane; `claude_focus/desktop.py` knows such a session by its row and
+opens it with a link, and its bridge without panes stands in where no
+terminal runs.
 
 If two processes run the same conversation (a `--resume` while the old
 window is still open), both rows show DUPLICATE. Close one of them, because

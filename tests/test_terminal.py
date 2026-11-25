@@ -5,7 +5,7 @@ from unittest import mock
 
 import _env  # noqa: E402,F401  (first: a scratch CLAUDE_FOCUS_DIR)
 
-from claude_focus import herdr, terminal  # noqa: E402
+from claude_focus import desktop, herdr, terminal  # noqa: E402
 
 # Two Claude sessions in herdr panes, one in an iTerm2 pane, one in Terminal.app.
 PS = """\
@@ -39,8 +39,10 @@ class WhereTest(unittest.TestCase):
 
 
 class DetectTest(unittest.TestCase):
-    def detect(self, environ, cfg=None, herdr_up=True, iterm_up=True, counts=None, current=None):
+    def detect(self, environ, cfg=None, herdr_up=True, iterm_up=True, counts=None, current=None,
+               desktop_up=False):
         with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(desktop, "running", return_value=desktop_up), \
                 mock.patch.object(herdr, "ping", return_value={"version": "0.9.5"} if herdr_up else None), \
                 mock.patch.object(terminal, "iterm_running", return_value=iterm_up), \
                 mock.patch.object(terminal, "where_sessions_run", return_value=counts or {"herdr": 0, "iterm": 0}), \
@@ -73,6 +75,17 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(self.detect(env(), herdr_up=False), "iterm")
         self.assertEqual(self.detect(env(), iterm_up=False), "herdr")
         self.assertIsNone(self.detect(env(), herdr_up=False, iterm_up=False))
+
+    def test_claude_desktop_where_no_terminal_runs(self):
+        self.assertEqual(self.detect(env(), herdr_up=False, iterm_up=False, desktop_up=True), "desktop")
+        # A terminal that runs is the one to drive: a session in Desktop is then one without a pane.
+        self.assertEqual(self.detect(env(), herdr_up=False, desktop_up=True), "iterm")
+        self.assertEqual(self.detect(env(), iterm_up=False, desktop_up=True), "herdr")
+        self.assertEqual(self.detect(env(ITERM_SESSION_ID="w0t0p0:ABC"), {"terminal": "desktop"}), "desktop")
+
+    def test_the_service_leaves_desktop_for_a_terminal_that_starts(self):
+        self.assertEqual(self.detect(env(), herdr_up=False, desktop_up=True, current="desktop"), "iterm")
+        self.assertIsNone(self.detect(env(), herdr_up=False, iterm_up=False, current="desktop"))
 
 
 class SocketTest(unittest.TestCase):

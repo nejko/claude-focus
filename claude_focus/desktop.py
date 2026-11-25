@@ -1,0 +1,176 @@
+"""Claude Desktop (its Code tab) as the place a session runs in.
+
+A session that Claude Desktop hosts has no terminal pane. Claude Code names
+it in its row of ~/.claude/sessions/<pid>.json: entrypoint "claude-desktop",
+and hostSessionId, Desktop's own id of the session ("local_<uuid>"; for a
+session that began in Desktop it is not the session id). The rest of the row
+is as for a terminal session (status, waitingFor, name), so the queue, the
+scorer and the waits need nothing new. Seen on macOS with Claude Desktop
+6.6395 and its Claude Code 2.1.326, 2026-11-25.
+
+Going to such a session is a link that Desktop opens:
+claude://code/continue?session=<its id>. Desktop's own Dock menu uses links
+of this kind; they are not documented, so a Desktop update can change them.
+
+What Desktop does not give: the session's screen, and a way to type into its
+prompt. A wake-up for a session there is not typed; it shows in NEED YOU as
+one that could not be sent.
+
+Bridge is the terminal of a computer where no terminal runs the sessions
+(terminal.DESKTOP): it has no panes. With iTerm2 or herdr as the terminal, a
+session in Desktop is one without a pane, and Enter still goes to it.
+"""
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+from . import sessions, system
+from .screen import OTHER
+
+ENTRYPOINT = sessions.DESKTOP_ENTRYPOINT
+ID = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")  # the ids that Desktop's link handler takes
+NO_TYPING = "Claude Desktop takes no typed message"
+
+
+def hosted(s):
+    """True for a session that Claude Desktop hosts."""
+    return (s or {}).get("entrypoint") == ENTRYPOINT
+
+
+def session_id(s):
+    """Desktop's id of the session, or None: not Desktop's, or an id that its
+    link handler would not take."""
+    host = (s or {}).get("hostSessionId")
+    return host if hosted(s) and isinstance(host, str) and ID.match(host) else None
+
+
+def link(local_id):
+    """The link that opens this session in Claude Desktop."""
+    return "claude://code/continue?" + urllib.parse.urlencode({"session": local_id})
+
+
+def new_session_link(folder=None, prompt=None):
+    """The link to Desktop's new-session page, in a folder and with a prompt
+    typed in (Desktop never sends the prompt by itself)."""
+    params = [(k, v) for k, v in (("folder", folder), ("q", prompt)) if v]
+    return "claude://code/new" + ("?" + urllib.parse.urlencode(params) if params else "")
+
+
+def open_link(url):
+    """Hand a link to the system, which gives it to the app registered for
+    claude://. (True, "") or (False, why)."""
+    try:
+        if system.WINDOWS:
+            os.startfile(url)  # the shell's "open": the app that registered the scheme
+            return True, ""
+        r = subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", url],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as ex:
+        return False, f"the link did not open ({ex})"
+    if r.returncode:
+        return False, ((r.stderr or "").strip().splitlines() or ["the link did not open"])[-1]
+    return True, ""
+
+
+def go(local_id):
+    """Bring the session to the front in Claude Desktop. (True, "") or (False, why)."""
+    if not local_id or not ID.match(local_id):
+        return False, "Claude Desktop gave it no id that a link can name"
+    return open_link(link(local_id))
+
+
+def running():
+    """Does Claude Desktop host a Claude Code process now? A session, or one
+    of the processes it keeps ready for the next one."""
+    return any(r.get("entrypoint") == ENTRYPOINT for r in sessions.registry() or [])
+
+
+class Bridge:
+    """The terminal of a computer whose sessions all run in Claude Desktop:
+    no panes, nothing to read and nothing to type into. The focus screen and
+    the service work with it as with iterm.Bridge and herdr.Bridge."""
+    name, label = "desktop", "Claude Desktop"
+    profiles = restores = hotkeys = sidebar = False
+    conn = None
+
+    def __init__(self):
+        self.dark = (0, "dark")
+
+    async def start(self):
+        pass
+
+    async def refresh(self):
+        pass
+
+    def own_pane(self):
+        return ""
+
+    def pane_of(self, s):
+        return None
+
+    def user_pane(self):
+        return None
+
+    @staticmethod
+    def is_free(profile, job, cfg):
+        return False
+
+    async def pane_info(self):
+        return []
+
+    async def set_profile(self, pane, profile):
+        return False
+
+    async def screen_text(self, pane, max_lines=45):
+        return ""
+
+    async def prompt_state(self, pane):
+        return OTHER
+
+    async def send_prompt(self, pane, text):
+        return False, NO_TYPING
+
+    async def send_text(self, pane, text):
+        return False
+
+    async def go(self, pane, zoom=True):
+        return False
+
+    async def open_window(self, command):
+        return False
+
+    async def has_focus(self, pane):
+        """The focus screen runs in a terminal that this bridge knows nothing
+        of: its own window ("") counts as the one with the keys."""
+        return not pane
+
+    async def activate_own(self):
+        pass
+
+    async def theme(self):
+        import asyncio
+        import time
+
+        from .herdr import THEME_SECONDS, appearance
+        when, theme = self.dark
+        if time.time() - when > THEME_SECONDS:
+            theme = await asyncio.get_event_loop().run_in_executor(None, appearance)
+            self.dark = (time.time(), theme)
+        return theme
+
+    async def watch_focus(self, pane, on_change):
+        pass
+
+    async def watch_hotkeys(self, bindings):
+        pass
+
+    async def watch_events(self, on_change):
+        pass
+
+    async def report(self, marks):
+        pass
+
+    async def notify(self, text):
+        pass

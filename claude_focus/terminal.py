@@ -1,6 +1,8 @@
 """The terminal that the Claude sessions run in: iTerm2 (iterm.py) or herdr
 (herdr.py). Both bridges have the same methods, so the focus screen, the
-waker and the service work the same in either. detect() picks one."""
+waker and the service work the same in either. detect() picks one. Where no
+terminal runs and Claude Desktop hosts the sessions, the bridge is
+desktop.Bridge, which has no panes (desktop.py)."""
 import asyncio
 import os
 import shlex
@@ -9,7 +11,7 @@ import sys
 
 from . import store, system
 
-ITERM, HERDR = "iterm", "herdr"
+ITERM, HERDR, DESKTOP = "iterm", "herdr", "desktop"
 SHELLS = {"zsh", "bash", "fish", "sh", "tcsh", "ksh", "nu", "powershell", "pwsh", "cmd"}
 POWERSHELL = {"powershell", "pwsh"}
 DEFAULT_SHELL = "powershell" if system.WINDOWS else "sh"  # a new pane's shell when its program is not known
@@ -59,8 +61,8 @@ def start_command(job, path, command, create=False):
         mkdir = f"mkdir -p {where} && " if create else ""
         return f"\x15{mkdir}cd {where} && {command}\r"
     return None
-NOT_RUNNING = ("claude-focus: neither herdr nor iTerm2 runs. Start the one your Claude sessions run in "
-               "(or set \"terminal\" in ~/.claude-focus/config.json).")
+NOT_RUNNING = ("claude-focus: neither herdr nor iTerm2 runs, and Claude Desktop hosts no session. Start the "
+               "one your Claude sessions run in (or set \"terminal\" in ~/.claude-focus/config.json).")
 
 
 def iterm_running():
@@ -108,11 +110,13 @@ def detect(cfg=None, current=None):
     one this process runs in (a herdr pane or key binding, an iTerm2 pane);
     else, for the service, the one that runs most of the live Claude
     sessions, by their process tree, when both run (on a tie the one it
-    drives now, `current`, else herdr); else whichever runs.
-    None: neither runs."""
+    drives now, `current`, else herdr); else whichever runs. With neither,
+    "desktop" while Claude Desktop hosts Claude Code processes: the sessions
+    are there, and no terminal is needed.
+    None: nothing runs."""
     cfg = cfg or store.load_config()
     choice = cfg.get("terminal") or "auto"
-    if choice in (ITERM, HERDR):
+    if choice in (ITERM, HERDR, DESKTOP):
         return choice
     # herdr first: its panes can inherit ITERM_SESSION_ID from the terminal that started its server.
     if os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_SOCKET_PATH"):
@@ -127,13 +131,16 @@ def detect(cfg=None, current=None):
         if n[ITERM] == n[HERDR] and current in (ITERM, HERDR):
             return current  # a tie (0 and 0 too) never moves the service
         return ITERM if n[ITERM] > n[HERDR] else HERDR
-    return HERDR if herdr_up else ITERM if iterm_up else None
+    if herdr_up or iterm_up:
+        return HERDR if herdr_up else ITERM
+    from . import desktop
+    return DESKTOP if desktop.running() else None
 
 
 def describe(kind, cfg=None):
     """One line for `claude-focus status` and setup."""
     cfg = cfg or store.load_config()
-    how = "set in config.json" if cfg.get("terminal") in (ITERM, HERDR) else "detected"
+    how = "set in config.json" if cfg.get("terminal") in (ITERM, HERDR, DESKTOP) else "detected"
     if kind == HERDR:
         from . import herdr
         path = herdr.socket_path(cfg)
@@ -142,7 +149,9 @@ def describe(kind, cfg=None):
         return f"{state} at {path} ({how})"
     if kind == ITERM:
         return f"iTerm2 ({how})"
-    return "none: neither herdr nor iTerm2 runs"
+    if kind == DESKTOP:
+        return f"none; the sessions run in Claude Desktop ({how})"
+    return "none: neither herdr nor iTerm2 runs, and Claude Desktop hosts no session"
 
 
 def run(fn, kind=None):
@@ -157,4 +166,7 @@ def run(fn, kind=None):
 
         from .iterm import Bridge
         return iterm2.run_until_complete(lambda conn: fn(Bridge(conn)))
+    if kind == DESKTOP:
+        from .desktop import Bridge
+        return asyncio.run(fn(Bridge()))
     sys.exit(NOT_RUNNING)
