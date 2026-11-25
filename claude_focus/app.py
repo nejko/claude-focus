@@ -1482,9 +1482,14 @@ class App:
                     or s["status"] not in q.AT_PROMPT or e.get("dismissed_stamp") == stamp or self._user_in(s)):
                 continue
             pane = self.pane_of(s)
-            if not pane or await self._readable(s, pane) != EMPTY:
-                continue  # a draft or an unread screen: the next poll tries again
-            ok, _ = await self.bridge.send_prompt(pane, wakefail.message(wk, failed))
+            if pane:
+                if await self._readable(s, pane) != EMPTY:
+                    continue  # a draft or an unread screen: the next poll tries again
+                ok, _ = await self.bridge.send_prompt(pane, wakefail.message(wk, failed))
+            elif desktop.hosted(s) and desktop.mod_alive(s["sessionId"]):
+                ok, _ = desktop.send(s["sessionId"], wakefail.message(wk, failed))  # Claude Desktop: the mod's mailbox
+            else:
+                continue
             if not ok:
                 continue
             sent = int(time.time() * 1000)

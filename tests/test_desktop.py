@@ -375,6 +375,23 @@ class ModWakeTest(unittest.TestCase):
         self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
         self.assertTrue(store.load_state()["sessions"]["d"]["woke"]["delivered"])
 
+    def test_a_wake_up_that_ended_with_an_api_error_is_sent_again_through_the_mod(self):
+        # wakefail: the wake-up went, its turn ended with an API error before the
+        # model ran, and its pause is over. In Claude Desktop it goes again through the mod.
+        now = int(time.time() * 1000)
+        woke = {"at": STAMP - 60000, "reason": "the time came", "delivered": True, "stamp": STAMP - 60000,
+                "message": pend.WAKE_PREFIX + " The time you set has come.", "sent_at": STAMP - 50000,
+                "checked": STAMP, "settled": False,
+                "failed": {"tries": 1, "first": STAMP - 40000, "error": "Overloaded", "kind": "server",
+                           "next": now - 1000, "stamp": STAMP, "gave_up": False}}
+        store.update_state(lambda st: st["sessions"].__setitem__("d", {"woke": woke}))
+        asyncio.run(self.app.wake_failures(store.load_state()))
+        self.assertIsNone(inbox("d"))                     # no mod: nothing to send it through
+        beat("d")
+        asyncio.run(self.app.wake_failures(store.load_state()))
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX + " (Sent again, try 2"))
+        self.assertEqual(store.load_state()["sessions"]["d"]["woke"]["failed"]["tries"], 2)
+
     def test_a_queued_question_is_passed_on_after_enter(self):
         rec = {"id": "q7", "at": STAMP, "pid": 1, "questions": [{"question": "Which plan?"}]}
         store.update_state(lambda st: st.setdefault("asks", {}).__setitem__("d", rec))
