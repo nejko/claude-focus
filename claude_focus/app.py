@@ -289,6 +289,7 @@ class App:
         self.closing = None       # the session that x asks to close (mode "close")
         self.index_proc = None    # `claude-focus index` while it runs (the engine starts it, _index_tick)
         self.index_at = 0         # Unix s when it last started
+        self.prune_at = 0         # Unix s when the mod's old files were last removed (desktop.prune)
         self.update_v = None      # a newer version on PyPI that U installs (update.available)
         self.update_checking = False
         self.install = update.install_kind()  # how this copy was installed; a checkout is never updated
@@ -368,6 +369,9 @@ class App:
             await self._index_tick()
             self._write_status()
             self._write_queue()
+            if time.time() - self.prune_at > 600:  # the mod's files of ended sessions, every 10 min
+                self.prune_at = time.time()
+                desktop.prune()
             if self.cfg["herdr_sidebar"] and self.bridge.sidebar:
                 await self.bridge.report(self._marks())
         else:

@@ -40,4 +40,10 @@ packages = ["claude_focus"]
 version = {attr = "claude_focus.__version__"}
 
 [tool.setuptools.package-data]
-claude_focus = ["priorities.template.md", "claude_md_rule.md"]
+claude_focus = ["priorities.template.md", "claude_md_rule.md",
+                # the claude-focus mod for Claude Code (setup --desktop installs it from here)
+                "mod/README.md", "mod/.claude-plugin/*.json", "mod/hooks/*.json", "mod/hooks/*.ts",
+                "mod/hooks/*.tsx", "mod/types/*.d.ts"]
+
+[tool.setuptools.exclude-package-data]
+claude_focus = ["mod/hooks/*.test.ts", "mod/hooks/*.test.tsx"]

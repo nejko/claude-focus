@@ -124,6 +124,9 @@ class SetupStepsTest(unittest.TestCase):
         p = mock.patch.object(su, "_wait_for_profile", return_value=True)
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(su, "_run", return_value=None)  # never a real `claude plugin` command
+        p.start()
+        self.addCleanup(p.stop)
         os.makedirs(os.path.join(d, "claude"))
         with open(su.SETTINGS, "w") as f:
             json.dump({"model": "opus"}, f)
@@ -240,6 +243,79 @@ class SetupStepsTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             s.herdr_integration("/x/herdr.sock")
         self.assertEqual([c.args[1] for c in call.call_args_list], ["integration.list"])
+
+
+class DesktopSetupTest(unittest.TestCase):
+    """setup --desktop: no terminal, config "terminal": "desktop", the mod installed in Claude Code.
+    The same scratch folder as SetupStepsTest, without its tests."""
+    files = SetupStepsTest.files
+
+    def setUp(self):
+        SetupStepsTest.setUp(self)
+        self.mod = os.path.join(self.d, "pkg", "mod")
+        os.makedirs(os.path.join(self.mod, ".claude-plugin"))
+        with open(os.path.join(self.mod, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"name": "focus-queue"}, f)
+        for target, name, value in ((su, "mod_dir", lambda: self.mod),
+                                    (su.shutil, "which", lambda name: f"/bin/{name}"),
+                                    (su.Setup, "service", lambda self, kind: None),
+                                    (su, "first_name", lambda: "Ana")):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls, self.installed, self.install_fails = [], [], False
+
+    def fake_run(self, argv, timeout=120):
+        self.calls.append(argv[1:])
+        if argv[1:3] == ["plugin", "list"]:
+            return mock.Mock(returncode=0, stdout=json.dumps(self.installed), stderr="")
+        if self.install_fails and argv[1:3] == ["plugin", "install"]:
+            return mock.Mock(returncode=1, stdout="", stderr="Marketplace file not found at x\n")
+        return mock.Mock(returncode=0, stdout="{}", stderr="")
+
+    def setup_desktop(self, flag=True):
+        s = su.Setup(yes=True, desktop=flag)
+        out = io.StringIO()
+        with mock.patch.object(su, "_run", side_effect=self.fake_run), contextlib.redirect_stdout(out):
+            s.run()
+        return s, out.getvalue()
+
+    def test_desktop_setup_installs_the_mod(self):
+        s, out = self.setup_desktop()
+        self.assertEqual(json.loads(self.files()[store.CONFIG]), {"terminal": "desktop", "user_name": "Ana"})
+        self.assertIn(["plugin", "install", "focus-queue", "--marketplace", self.mod, "--scope", "user", "--json"],
+                      self.calls)
+        self.assertIn("claude-focus pending", self.files()[su.CLAUDE_MD])
+        self.assertIn("terminal: none; the sessions run in Claude Desktop", out)
+        self.assertIn("/claude-focus opens it", out)
+        self.assertEqual(s.todo, [])
+
+    def test_again_changes_nothing(self):
+        self.setup_desktop()
+        first = self.files()
+        self.installed = [{"id": "focus-queue@claude-focus", "scope": "user", "enabled": True}]
+        self.calls = []
+        _, out = self.setup_desktop(flag=False)  # the config says "desktop" now
+        self.assertEqual(self.files(), first)
+        self.assertNotIn("install", [c[1] for c in self.calls])
+        self.assertIn("the claude-focus mod is installed in Claude Code", out)
+        self.assertNotIn("+ ", out)
+
+    def test_a_failed_install_is_left_as_a_task(self):
+        self.install_fails = True
+        s, out = self.setup_desktop()
+        self.assertIn("the mod was not installed: Marketplace file not found at x", out)
+        self.assertEqual(s.todo, [f'Install the mod: claude plugin install focus-queue --marketplace "{self.mod}"'])
+
+    def test_uninstall_removes_the_mod(self):
+        self.setup_desktop()
+        self.installed = [{"id": "focus-queue@claude-focus", "scope": "user", "enabled": True}]
+        self.calls = []
+        with mock.patch.object(su, "_run", side_effect=self.fake_run), \
+                mock.patch.object(cli, "cmd_uninstall_daemon"), contextlib.redirect_stdout(io.StringIO()):
+            su.uninstall()
+        self.assertIn(["plugin", "uninstall", "focus-queue@claude-focus", "--json"], self.calls)
+        self.assertIn(["plugin", "marketplace", "remove", "claude-focus", "--json"], self.calls)
 
 
 class HerdrKeysTest(unittest.TestCase):

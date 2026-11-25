@@ -108,11 +108,16 @@ def mod_alive(session_id, now_ms=None):
     file names the session and is at most MOD_FRESH seconds old."""
     if not session_id or not SESSION_ID.match(session_id):
         return False
-    try:
-        with open(os.path.join(mod_dir(), f"{session_id}.json"), encoding="utf-8") as f:
-            beat = json.load(f)
-    except (OSError, ValueError):
-        return False
+    beat = None
+    for attempt in range(2):  # the mod writes the file in place: a read can catch half of it
+        try:
+            with open(os.path.join(mod_dir(), f"{session_id}.json"), encoding="utf-8") as f:
+                beat = json.load(f)
+            break
+        except OSError:
+            return False
+        except ValueError:
+            time.sleep(0.05)
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     return (isinstance(beat, dict) and beat.get("session") == session_id
             and isinstance(beat.get("at"), (int, float)) and now_ms - beat["at"] < MOD_FRESH * 1000)
@@ -125,7 +130,7 @@ def send(session_id, text):
     if not mod_alive(session_id):
         return False, NO_TYPING
     path = inbox_path(session_id)
-    if os.path.exists(path):
+    if os.path.exists(path) and os.path.getsize(path):  # an empty one is taken: the mod empties it where it cannot move it
         return False, "the mod has not taken the last message for it yet"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -136,6 +141,34 @@ def send(session_id, text):
     except OSError as ex:
         return False, f"the message for the mod was not written ({ex})"
     return True, ""
+
+
+HEARTBEAT_KEEP_H = 24  # a heartbeat this old is of a session that ended (a /clear starts a new one)
+TAKEN_KEEP_H = 1       # a message the mod took (inbox/<id>.taken) or emptied, left behind by a crash
+
+
+def prune(now=None):
+    """Remove what the mod leaves behind: heartbeats of ended sessions and
+    taken messages. Returns how many files went."""
+    now = time.time() if now is None else now
+    gone = 0
+    for folder, keep_h, old in ((mod_dir(), HEARTBEAT_KEEP_H, lambda n, size: n.endswith(".json")),
+                                (os.path.join(mod_dir(), "inbox"), TAKEN_KEEP_H,
+                                 lambda n, size: n.endswith(".taken") or (n.endswith(".txt") and not size))):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for n in names:
+            path = os.path.join(folder, n)
+            try:
+                st = os.stat(path)
+                if os.path.isfile(path) and old(n, st.st_size) and now - st.st_mtime > keep_h * 3600:
+                    os.remove(path)
+                    gone += 1
+            except OSError:
+                continue
+    return gone
 
 
 class Bridge:

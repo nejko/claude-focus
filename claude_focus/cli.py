@@ -621,6 +621,12 @@ def cmd_service_status():
     if newer:
         print(f"claude-focus {newer} is out: claude-focus update")
     print(f"terminal: {terminal.describe(terminal.detect())}")
+    from . import desktop, sessions
+    hosted = [r for r in sessions.list_sessions() or [] if desktop.hosted(r)]
+    if hosted:
+        alive = sum(desktop.mod_alive(r["sessionId"]) for r in hosted)
+        print(f"Claude Desktop: {len(hosted)} session(s), the claude-focus mod runs in {alive}"
+              + ("" if alive == len(hosted) else " (a session loads it at its next start)"))
     if system.WINDOWS:
         from . import winservice
         print("\n".join(winservice.status()))
@@ -718,14 +724,14 @@ def main():
               "The focus screen opens again by itself.")
     elif args[0] == "search" and len(args) > 1:
         cmd_search(" ".join(args[1:]))
-    elif args[0] == "setup" and set(args[1:]) <= {"--yes", "--dry-run"}:
+    elif args[0] == "setup" and set(args[1:]) <= {"--yes", "--dry-run", "--desktop"}:
         from . import setup
-        setup.Setup(yes="--yes" in args, dry_run="--dry-run" in args).run()
+        setup.Setup(yes="--yes" in args, dry_run="--dry-run" in args, desktop="--desktop" in args).run()
     elif args[0] == "uninstall" and set(args[1:]) <= {"--purge"}:
         from . import setup
         setup.uninstall(purge="--purge" in args)
     else:
-        print("usage: claude-focus [setup [--yes] [--dry-run] | uninstall [--purge] | list [--json] | go [<session>] | "
+        print("usage: claude-focus [setup [--yes] [--dry-run] [--desktop] | uninstall [--purge] | list [--json] | go [<session>] | "
               "done <session> | snooze <session> <when> [note] | show | "
               "pending --help | ask --help | search <words> | index | update [--detached] | restore [--dry-run] | reboot [--dry-run] | cost | "
               "status | install-daemon | uninstall-daemon | --version]")

@@ -1,0 +1,24 @@
+{
+  "name": "focus-queue",
+  "version": "0.1.0",
+  "description": "Shows the claude-focus queue inside Claude Code: which session needs you most, with buttons that go to it",
+  "author": { "name": "claude-focus" },
+  "homepage": "https://github.com/nejko/claude-focus",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "command": {
+      "type": "string",
+      "title": "claude-focus command",
+      "description": "The program that the buttons run, with any arguments that go before go, done or snooze. Words are split at spaces; put a path with spaces in double quotes. Examples: uvx claude-focus, \"C:\\Program Files\\focus\\claude-focus.exe\"",
+      "default": "claude-focus"
+    },
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "The language of the pane and the row above the prompt: en (English) or sl (Slovenian)",
+      "options": ["en", "sl"],
+      "default": "en"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "claude-focus",
+  "description": "The claude-focus queue inside Claude Code",
+  "owner": {
+    "name": "claude-focus"
+  },
+  "plugins": [
+    {
+      "name": "focus-queue",
+      "source": "./claude_focus/mod",
+      "description": "Shows the claude-focus queue inside Claude Code: which session needs you most, with buttons that go to it"
+    }
+  ]
+}

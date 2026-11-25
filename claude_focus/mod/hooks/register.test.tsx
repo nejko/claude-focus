@@ -1,0 +1,664 @@
+// Tests of the mod, run by `claude plugin test <mod folder>`. Nothing sits
+// beneath the plugin there: every hook that `world` registers stands for the
+// engine or for the computer (the files, the clock, the processes).
+
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+const PLUGIN = 'focus-queue'
+const ME = '11111111-1111-4111-8111-111111111111'
+const NOTES = '22222222-2222-4222-8222-222222222222'
+const OFFER = '33333333-3333-4333-8333-333333333333'
+const REPORT = '44444444-4444-4444-8444-444444444444'
+const TESTS = '55555555-5555-4555-8555-555555555555'
+const HOME = '/home/ana'
+const DIR = `${HOME}/.claude-focus`
+const QUEUE = `${DIR}/queue.json`
+const BEAT = `${DIR}/mod/${ME}.json`
+const INBOX = `${DIR}/mod/inbox/${ME}.txt`
+const TAKEN = `${DIR}/mod/inbox/${ME}.taken`
+const NOW = 1_795_600_000_000
+const TICK = 3000
+const SURFACES = ['terminal', 'desktop'] as const
+
+const PANE = {
+  plugin: PLUGIN,
+  component: 'Pane',
+  requestId: 'queue',
+  props: {
+    title: 'claude-focus',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+const BAND = {
+  plugin: PLUGIN,
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 10,
+    bodyColumns: 90,
+    scroll: { offset: 0, bodyRows: 10 },
+    view: {},
+  },
+} as const
+
+const row = (session: string, name: string, kind: string, text: string, more: object = {}) => ({
+  session,
+  name,
+  folder: `${HOME}/${name}`,
+  status: 'idle',
+  since: NOW - 60_000,
+  host: 'desktop',
+  kind,
+  text,
+  ...more,
+})
+
+/** A queue.json as the engine writes it: `notes` needs the user most, this
+ *  session is second. `top` names the session that go goes to. */
+const queueFile = (top: string = NOTES, at: number = NOW - 1000, version: number = 1) => {
+  const notes = row(NOTES, 'notes', 'decision', 'Send the offer?', { priority: 70.3, dialog: true })
+  const mine = row(ME, 'site', 'question', 'Which domain?', {
+    priority: 55.4,
+    wake_up: { reason: 'the deploy finished', why_not: 'Claude Desktop takes no typed message' },
+  })
+  const need = top === ME ? [mine, notes] : [notes, mine]
+
+  return JSON.stringify({
+    version,
+    at,
+    engine: { pid: 4242, mode: 'service', terminal: 'desktop' },
+    counts: { need: 2, todo: 1, pending: 1, working: 1, free: 0 },
+    top,
+    sections: {
+      need,
+      todo: [row(OFFER, 'offer', 'your task', 'Review and send the draft', { waits_for: 'a reply to the mail' })],
+      pending: [row(REPORT, 'report', 'wait', 'the build', { wake: NOW + 26 * 3_600_000 })],
+      working: [row(TESTS, 'tests', 'busy', '')],
+      free: [],
+    },
+  })
+}
+
+/** What the commands beneath the plugin can do: `start` false, none starts;
+ *  `move` false, mv does not start; `moveFails`, mv starts and ends with 1;
+ *  `afterMove`, what runs right after a move (another writer, say). */
+type Can = { start?: boolean; move?: boolean; moveFails?: boolean; afterMove?: () => void }
+
+/** The world beneath the plugin, in memory: the files, the clock, the
+ *  commands that ran and what the mod showed and submitted. */
+const world = (on: On, files: Record<string, string> = {}, can: Can = {}) => {
+  const disk = new Map(Object.entries(files))
+  const ran: string[][] = []
+  const toasts: string[] = []
+  const submitted: string[] = []
+  const opened: object[] = []
+  const clock = mock.clock(on, { now: NOW })
+
+  mock.env(on, { HOME })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: ME }))
+  on('session.info', () => ({ value: { transcriptPath: '', platform: 'linux' } }))
+  on('command.register', () => ({ value: { command: 'claude-focus' } }))
+  on('ui.open', (_, e) => {
+    opened.push(e)
+
+    return { value: { isPlaced: true } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.log', () => ({ value: undefined }))
+  on('fs.read', (_, e) => {
+    const text = e.path.endsWith('/.claude-plugin/plugin.json') ? '{"version":"9.9.9"}' : disk.get(e.path)
+
+    return text === undefined ? { deny: `${e.path} failed: ENOENT` } : { value: text }
+  })
+  on('fs.write', (_, e) => {
+    disk.set(e.path, e.text)
+
+    return { value: undefined }
+  })
+  on('fs.exists', (_, e) => ({ value: disk.has(e.path) }))
+  on('fs.stat', (_, e) =>
+    disk.has(e.path)
+      ? { value: { kind: 'file', size: disk.get(e.path)?.length ?? 0, mtimeMs: NOW, isLink: false } }
+      : { deny: `${e.path} failed: ENOENT` },
+  )
+  on('process.run', (_, e) => {
+    const [program = '', ...args] = e.argv
+    const ended = (exitCode: number, stdout = '', stderr = '') => ({
+      value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
+    })
+    ran.push([...e.argv])
+
+    if (can.start === false || (program === 'mv' && can.move === false)) {
+      return { deny: `spawn ${program} ENOENT` }
+    }
+
+    if (program === 'mv') {
+      const [, from = '', to = ''] = args
+      const text = disk.get(from)
+
+      if (can.moveFails === true || text === undefined) {
+        return ended(1, '', `mv: cannot move ${from}`)
+      }
+      disk.set(to, text)
+      disk.delete(from)
+      can.afterMove?.()
+
+      return ended(0)
+    }
+
+    if (program === 'rm') {
+      disk.delete(args.at(-1) ?? '')
+
+      return ended(0)
+    }
+
+    return ended(0, args.includes('go') ? 'notes: opened in Claude Desktop\n' : '')
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+
+  return { disk, ran, toasts, submitted, opened, clock }
+}
+
+const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
+
+test('the pane draws the queue file, on every surface', async ($, on) => {
+  world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+
+    expect((await ui.find({ type: 'Text', text: /NEED YOU/ }))?.text).toBe('NEED YOU (2)')
+    // Priority rounded, name, kind, and the open dialog.
+    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · dialog open')
+    expect(await ui.find({ type: 'Text', text: 'Send the offer?' })).toBeDefined()
+    // The row of the session the pane runs in, and its wake-up that was not sent.
+    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · question · this session')
+    expect(await ui.find({ type: 'Text', text: 'wake-up not sent: the deploy finished' })).toBeDefined()
+    expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('done')
+    expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('snooze 1h')
+
+    expect((await ui.find({ type: 'Text', text: /YOUR TO-DOS/ }))?.text).toBe('YOUR TO-DOS (1)')
+    expect((await ui.find({ key: `go:${OFFER}` }))?.text).toBe('offer · your task')
+    expect(await ui.find({ type: 'Text', text: 'waits for a reply to the mail' })).toBeDefined()
+    // A to-do has no snooze, and a pending row no action at all.
+    expect(await ui.find({ key: `snooze:${OFFER}` })).toBeUndefined()
+    expect((await ui.find({ key: `go:${REPORT}` }))?.text).toMatch(/^\S+ \d\d:\d\d report · the build$/)
+    expect(await ui.find({ key: `done:${REPORT}` })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /WORKING/ }))?.text).toBe('WORKING (1)')
+    expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe('tests')
+    // An empty section has no heading.
+    expect(await ui.find({ type: 'Text', text: /FREE/ })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a narrow pane cuts a long name and keeps the row on one line', async ($, on) => {
+  const long = JSON.parse(queueFile())
+  long.sections.need[0].name = 'a-session-with-a-very-long-name-that-does-not-fit'
+  world(on, { [QUEUE]: JSON.stringify(long) })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, bodyColumns: 24 } })
+    const title = (await ui.find({ key: `go:${NOTES}` }))?.text ?? ''
+
+    expect(title.startsWith('70 a-sessio…')).toBe(true)
+    expect(title.length <= 24).toBe(true)
+    await ui.unmount()
+  }
+})
+
+test('a press runs the command for that session and toasts what it printed', async ($, on) => {
+  const { ran, toasts } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+
+    ran.length = 0
+    toasts.length = 0
+    await ui.press({ key: `go:${NOTES}` })
+    expect(ran).toEqual([['claude-focus', 'go', NOTES]])
+    expect(toasts).toEqual(['notes: opened in Claude Desktop'])
+
+    // done and snooze print nothing here, so they raise no toast.
+    await ui.press({ key: `done:${NOTES}` })
+    await ui.press({ key: `snooze:${ME}` })
+    expect(ran.slice(1)).toEqual([
+      ['claude-focus', 'done', NOTES],
+      ['claude-focus', 'snooze', ME, '+1h'],
+    ])
+    expect(toasts).toHaveLength(1)
+    await ui.unmount()
+  }
+})
+
+test(
+  'the option command may hold a path with spaces and arguments',
+  { options: { command: '"/opt/my tools/focus" --quiet' } },
+  async ($, on) => {
+    const { ran } = world(on, { [QUEUE]: queueFile() })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+    await ui.press({ key: `go:${NOTES}` })
+    expect(ran).toEqual([['/opt/my tools/focus', '--quiet', 'go', NOTES]])
+    await ui.unmount()
+  },
+)
+
+test('the default command is taken from the folder uv installs into, when it is there', async ($, on) => {
+  const installed = `${HOME}/.local/bin/claude-focus`
+  const { ran } = world(on, { [QUEUE]: queueFile(), [installed]: '' })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  await ui.press({ key: `go:${NOTES}` })
+  expect(ran).toEqual([[installed, 'go', NOTES]])
+  await ui.unmount()
+})
+
+test('a command that cannot start says which option to set', async ($, on) => {
+  const { toasts } = world(on, { [QUEUE]: queueFile() }, { start: false })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  await ui.press({ key: `go:${NOTES}` })
+  expect(toasts).toEqual(['Cannot run claude-focus. Set the option "command" of the claude-focus plugin.'])
+  await ui.unmount()
+})
+
+for (const [name, files, why] of [
+  ['no queue file', {}, /no queue file yet/],
+  ['an old queue file', { [QUEUE]: queueFile(NOTES, NOW - 121_000) }, /is old/],
+  ['a queue file of another version', { [QUEUE]: queueFile(NOTES, NOW - 1000, 2) }, /another version/],
+  ['a queue file that is not JSON', { [QUEUE]: '{"version": 1, "at"' }, /cannot be read/],
+] as const) {
+  test(`${name} shows that claude-focus does not run, and no rows`, async ($, on) => {
+    world(on, files)
+    await $.session.start(START)
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...PANE, surface })
+
+      expect(await ui.find({ type: 'Text', text: 'claude-focus is not running' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: why })).toBeDefined()
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+      expect(await ui.find({ type: 'Text', text: /NEED YOU/ })).toBeUndefined()
+      await ui.unmount()
+
+      const band = await $.ui.mount({ ...BAND, surface })
+      expect(await band.find({ type: 'Button' })).toBeUndefined()
+      await band.unmount()
+    }
+  })
+}
+
+test('the rows go when the engine stops: at the second failed read, or when the file is old', async ($, on) => {
+  const { disk, clock } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  disk.delete(QUEUE)
+  // One failed read can be the engine replacing the file: the rows stay.
+  await clock.advance(TICK)
+  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  await clock.advance(TICK)
+  expect(await ui.find({ key: `go:${NOTES}` })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'claude-focus is not running' })).toBeDefined()
+
+  // The file is back, then nobody writes it for more than two minutes.
+  disk.set(QUEUE, queueFile(NOTES, NOW))
+  await clock.advance(TICK)
+  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  await clock.advance(120_000)
+  expect(await ui.find({ key: `go:${NOTES}` })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /The queue file is old/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the band names the next session and goes to it', async ($, on) => {
+  const { ran } = world(on, { [QUEUE]: queueFile(NOTES) })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+
+    expect((await band.find({ type: 'Text', text: /next/ }))?.text).toBe(
+      'claude-focus · 2 need you · next: notes: Send the offer?',
+    )
+    ran.length = 0
+    await band.press({ key: 'next' })
+    expect(ran).toEqual([['claude-focus', 'go', NOTES]])
+    await band.unmount()
+  }
+})
+
+test('the band is absent when this session is the top of the queue', async ($, on) => {
+  world(on, { [QUEUE]: queueFile(ME) })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+
+    expect(await band.find({ type: 'Button' })).toBeUndefined()
+    expect(await band.find({ type: 'Text', text: /claude-focus/ })).toBeUndefined()
+    await band.unmount()
+  }
+})
+
+test('the band is absent when no session needs the user', async ($, on) => {
+  const quiet = JSON.parse(queueFile())
+  quiet.sections.need = []
+  quiet.top = OFFER
+  world(on, { [QUEUE]: JSON.stringify(quiet) })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await band.find({ type: 'Button' })).toBeUndefined()
+    await band.unmount()
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: 'Nothing needs you now.' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('a mailbox file for this session is moved away first, then submitted once', async ($, on) => {
+  const other = `${DIR}/mod/inbox/${NOTES}.txt`
+  const { disk, ran, submitted, clock } = world(on, {
+    [QUEUE]: queueFile(),
+    [INBOX]: 'The deploy finished. Continue.\n',
+    [other]: 'For another session.',
+  })
+  await $.session.start(START)
+
+  expect(submitted).toEqual(['The deploy finished. Continue.'])
+  expect(ran).toEqual([
+    ['mv', '-f', INBOX, TAKEN],
+    ['rm', '-f', TAKEN],
+  ])
+  expect(disk.has(INBOX)).toBe(false)
+  expect(disk.has(TAKEN)).toBe(false)
+  // Another session's file is that session's to take.
+  expect(disk.get(other)).toBe('For another session.')
+
+  await clock.advance(3 * TICK)
+  expect(submitted).toHaveLength(1)
+
+  // The next message, left while the session runs, is taken at the next tick.
+  disk.set(INBOX, 'Second message.')
+  await clock.advance(TICK)
+  expect(submitted).toEqual(['The deploy finished. Continue.', 'Second message.'])
+  expect(disk.has(INBOX)).toBe(false)
+})
+
+test('a message written while another is being taken waits for the next tick', async ($, on) => {
+  const files = { [INBOX]: 'First.' }
+  const { disk, submitted, clock } = world(on, files, {
+    // The engine writes again right after the move, before the mod reads.
+    afterMove: () => {
+      if (!disk.has(INBOX) && submitted.length === 0) {
+        disk.set(INBOX, 'Second.')
+      }
+    },
+  })
+  await $.session.start(START)
+
+  expect(submitted).toEqual(['First.'])
+  expect(disk.get(INBOX)).toBe('Second.')
+  await clock.advance(TICK)
+  expect(submitted).toEqual(['First.', 'Second.'])
+  await clock.advance(3 * TICK)
+  expect(submitted).toHaveLength(2)
+})
+
+test('where mv cannot start, the file is read and emptied, and submitted once', async ($, on) => {
+  const { disk, ran, submitted, clock } = world(on, { [INBOX]: 'Continue.' }, { move: false })
+  await $.session.start(START)
+
+  expect(submitted).toEqual(['Continue.'])
+  expect(disk.get(INBOX)).toBe('')
+  await clock.advance(5 * TICK)
+  expect(submitted).toHaveLength(1)
+  // The mod does not try mv again at every tick.
+  expect(ran).toEqual([['mv', '-f', INBOX, TAKEN]])
+
+  disk.set(INBOX, 'Again.')
+  await clock.advance(TICK)
+  expect(submitted).toEqual(['Continue.', 'Again.'])
+})
+
+test('a move that fails is followed by the read and the emptying, in the same tick', async ($, on) => {
+  const { disk, submitted, clock } = world(on, { [INBOX]: 'Continue.' }, { moveFails: true })
+  await $.session.start(START)
+
+  expect(submitted).toEqual(['Continue.'])
+  expect(disk.get(INBOX)).toBe('')
+  await clock.advance(3 * TICK)
+  expect(submitted).toHaveLength(1)
+})
+
+test('an empty mailbox file submits nothing', async ($, on) => {
+  const { submitted } = world(on, { [INBOX]: ' \n' })
+  await $.session.start(START)
+
+  expect(submitted).toEqual([])
+})
+
+test('every tick writes the heartbeat file of this session', async ($, on) => {
+  const { disk, clock } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+
+  // No render yet: no surface is known. The version is the manifest's.
+  expect(JSON.parse(disk.get(BEAT) ?? '')).toEqual({ session: ME, at: NOW, surface: null, version: '9.9.9' })
+
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    const before = JSON.parse(disk.get(BEAT) ?? '').at
+
+    await clock.advance(TICK)
+    expect(JSON.parse(disk.get(BEAT) ?? '')).toEqual({
+      session: ME,
+      at: before + TICK,
+      surface,
+      version: '9.9.9',
+    })
+    await band.unmount()
+  }
+})
+
+test('the heartbeat is written while no engine runs, too', async ($, on) => {
+  const { disk } = world(on)
+  await $.session.start(START)
+
+  expect(JSON.parse(disk.get(BEAT) ?? '').session).toBe(ME)
+})
+
+test('the texts are Slovenian when the option language is sl', { options: { language: 'sl' } }, async ($, on) => {
+  world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+
+    expect((await ui.find({ type: 'Text', text: /ČAKAJO NATE/ }))?.text).toBe('ČAKAJO NATE (2)')
+    expect((await ui.find({ type: 'Text', text: /TVOJE NALOGE/ }))?.text).toBe('TVOJE NALOGE (1)')
+    expect((await ui.find({ type: 'Text', text: /^ČAKAJO \(/ }))?.text).toBe('ČAKAJO (1)')
+    expect((await ui.find({ type: 'Text', text: /DELAJO/ }))?.text).toBe('DELAJO (1)')
+    expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('opravljeno')
+    expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('odloži 1 h')
+    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · question · ta seja')
+    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · odprt dialog')
+    expect(await ui.find({ type: 'Text', text: 'čaka na: a reply to the mail' })).toBeDefined()
+    await ui.unmount()
+
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect((await band.find({ type: 'Text', text: /naslednja/ }))?.text).toBe(
+      'claude-focus · čakajo nate: 2 · naslednja: notes: Send the offer?',
+    )
+    expect((await band.find({ key: 'next' }))?.text).toBe('pojdi')
+    await band.unmount()
+  }
+})
+
+test('the Slovenian text for no engine', { options: { language: 'sl' } }, async ($, on) => {
+  world(on)
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+
+    expect(await ui.find({ type: 'Text', text: 'claude-focus ne teče' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('the pane opens by itself only where the surface docks it as a sidebar', async ($, on) => {
+  const { opened, clock } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    // A surface that has not said it docks a pane, then one that says it does not.
+    const unknown = await $.ui.mount({ ...BAND, surface })
+    const inline = await $.ui.mount({ ...BAND, surface, viewport: { columns: 160, rows: 50, isFullscreen: false } })
+
+    await clock.advance(TICK)
+    expect(opened).toHaveLength(0)
+    await unknown.unmount()
+    await inline.unmount()
+  }
+
+  for (const surface of SURFACES) {
+    const docked = await $.ui.mount({ ...BAND, surface, viewport: { columns: 160, rows: 50, isFullscreen: true } })
+
+    await clock.settle()
+    // Once per session, as a widget where the surface has widgets (the
+    // terminal has none and docks it in full).
+    expect(opened).toEqual([{ id: 'queue', title: 'claude-focus', placement: 'widget' }])
+    await clock.advance(2 * TICK)
+    expect(opened).toHaveLength(1)
+    await docked.unmount()
+  }
+})
+
+test('a pane the desktop app shows as a widget draws a glance without buttons', async ($, on) => {
+  world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({
+    ...PANE,
+    surface: 'desktop',
+    props: { ...PANE.props, placement: 'widget', anchoredEdges: ['bottom', 'right'] },
+  })
+
+  expect(await ui.find({ type: 'Text', text: 'claude-focus · 2 need you' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'next: notes: Send the offer?' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 to-do' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('on Windows the files are under USERPROFILE, with backslashes, and move runs in cmd.exe', async ($, on) => {
+  const home = 'C:\\Users\\ana'
+  const inbox = `${home}\\.claude-focus\\mod\\inbox\\${ME}.txt`
+  const disk = new Map([
+    [`${home}\\.claude-focus\\queue.json`, queueFile()],
+    [inbox, 'Continue.'],
+  ])
+  const ran: string[][] = []
+  const submitted: string[] = []
+  const logs: string[] = []
+  // The kit runs on this computer, where `C:\...` is no absolute path: it
+  // puts the working folder before it. The disk is keyed by the path the mod
+  // built, so that prefix is taken off.
+  const windows = (path: string) => path.slice(Math.max(0, path.indexOf('C:\\')))
+
+  mock.clock(on, { now: NOW })
+  mock.env(on, { USERPROFILE: home })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: ME }))
+  on('session.info', () => ({ value: { transcriptPath: '', platform: 'windows' } }))
+  on('command.register', () => ({ value: { command: 'claude-focus' } }))
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+
+    return { value: undefined }
+  })
+  on('fs.read', (_, e) => {
+    const text = e.path.endsWith('plugin.json') ? '{"version":"9.9.9"}' : disk.get(windows(e.path))
+
+    return text === undefined ? { deny: `${e.path} failed: ENOENT` } : { value: text }
+  })
+  on('fs.write', (_, e) => {
+    disk.set(windows(e.path), e.text)
+
+    return { value: undefined }
+  })
+  on('fs.exists', (_, e) => ({ value: disk.has(windows(e.path)) }))
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    const [from = '', to = ''] = e.argv.slice(-2)
+
+    if (e.argv.includes('move')) {
+      disk.set(to, disk.get(from) ?? '')
+      disk.delete(from)
+    } else if (e.argv.includes('del')) {
+      disk.delete(to)
+    }
+
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  await $.session.start(START)
+
+  const taken = `${home}\\.claude-focus\\mod\\inbox\\${ME}.taken`
+  expect(logs).toEqual([])
+  expect(ran).toEqual([
+    ['cmd.exe', '/d', '/c', 'move', '/y', inbox, taken],
+    ['cmd.exe', '/d', '/c', 'del', '/f', '/q', taken],
+  ])
+  expect(submitted).toEqual(['Continue.'])
+  expect(JSON.parse(disk.get(`${home}\\.claude-focus\\mod\\${ME}.json`) ?? '').session).toBe(ME)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · dialog open')
+  await ui.unmount()
+})
+
+test('the command opens the pane and asks for the keyboard', async ($, on) => {
+  const { opened } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const answer = await $.command.run({
+    command: 'claude-focus',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 100 },
+  })
+
+  expect(opened).toEqual([{ id: 'queue', title: 'claude-focus', focus: true }])
+  expect(answer).toEqual({ text: 'The claude-focus pane is open.', isTextDisplayOnly: true })
+})

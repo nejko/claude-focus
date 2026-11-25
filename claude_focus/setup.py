@@ -17,8 +17,14 @@ setup:
  7. the background service: installed, or restarted on the new code
  8. the focus screen in a new iTerm2 window or herdr tab
 
-uninstall undoes 4 to 7, and with --purge also removes ~/.claude-focus.
-Files it changes get a backup next to them the first time."""
+With --desktop (or config "terminal": "desktop"), for a computer whose
+sessions all run in Claude Desktop: no terminal steps (2, 6, 8); config
+"terminal" becomes "desktop", and the claude-focus mod (the folder mod/ in
+this package) is installed in Claude Code, which shows the queue inside
+every session and takes wake-ups (desktop.py).
+
+uninstall undoes 4 to 7 and the mod, and with --purge also removes
+~/.claude-focus. Files it changes get a backup next to them the first time."""
 import contextlib
 import io
 import json
@@ -51,6 +57,18 @@ KEYS_END = "# claude-focus setup: end"
 BACKUP = ".before-claude-focus"
 GREEN_DARK, GREEN_LIGHT = (24, 97, 29), (205, 240, 205)
 SERVICE_WAIT = 30  # seconds to wait for the service to reach the terminal
+# The mod's plugin name and its marketplace's name (mod/.claude-plugin). Claude Code keeps
+# plugin names that start with "claude-" for Anthropic's own, so the plugin is "focus-queue".
+MOD_NAME, MOD_MARKETPLACE = "focus-queue", "claude-focus"
+MOD_ID = f"{MOD_NAME}@{MOD_MARKETPLACE}"
+
+
+def mod_dir():
+    """The mod's folder in this package. Claude Code reads a plugin of a
+    folder marketplace in place, so an update of claude-focus updates the
+    mod; under Homebrew, the opt path, which outlives an upgrade."""
+    from .cli import lasting
+    return lasting(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mod"))
 
 
 # ---- pure parts (tested) ----------------------------------------------------
@@ -171,8 +189,8 @@ def command_path():
 # ---- running it --------------------------------------------------------------
 
 class Setup:
-    def __init__(self, yes=False, dry_run=False):
-        self.yes, self.dry_run = yes, dry_run
+    def __init__(self, yes=False, dry_run=False, desktop=False):
+        self.yes, self.dry_run, self.desktop = yes, dry_run, desktop
         self.todo = []  # what the user must still do, printed at the end
 
     def say(self, mark, text):
@@ -215,12 +233,17 @@ class Setup:
 
     # 1
     def checks(self):
-        """Returns the terminal: terminal.HERDR or terminal.ITERM."""
+        """Returns the terminal: terminal.HERDR, terminal.ITERM, or
+        terminal.DESKTOP (with --desktop, or config "terminal": "desktop")."""
         if sys.platform not in ("darwin", "win32"):
             sys.exit("claude-focus needs macOS or Windows, and herdr (or iTerm2 on macOS).")
-        kind = terminal.detect()
-        if kind == terminal.DESKTOP:
-            kind = None  # setup sets a terminal up; a computer with Claude Desktop alone is not covered yet
+        if self.desktop or store.load_config().get("terminal") == terminal.DESKTOP:
+            self.desktop = True
+            kind = terminal.DESKTOP
+        else:
+            kind = terminal.detect()
+            if kind == terminal.DESKTOP:
+                kind = None  # a terminal is set up unless --desktop says otherwise
         if kind is None:
             if os.path.exists("/Applications/iTerm.app"):
                 self.change("start iTerm2")
@@ -233,18 +256,58 @@ class Setup:
             else:
                 sys.exit("claude-focus needs herdr (https://herdr.dev) or iTerm2 (https://iterm2.com). "
                          "Install one, then run setup again.")
-        self.done(f"terminal: {terminal.describe(kind)}")
+        self.done("terminal: none; the sessions run in Claude Desktop" if kind == terminal.DESKTOP
+                  else f"terminal: {terminal.describe(kind)}")
         self.done(f"command: {command_path()}")
         if not shutil.which("claude-focus"):
             self.warn("claude-focus is not on your PATH. With uv, run `uv tool update-shell` and open "
                       "a new terminal; the hook and the service use the full path above meanwhile.")
             self.todo.append("Put claude-focus on your PATH (`uv tool update-shell`).")
         cfg = store.load_config()
-        if cfg["scorer"] == "claude" and not shutil.which("claude"):
-            self.warn("`claude` is not on PATH: the scorer runs `claude -p`. Install Claude Code, or run "
+        if (cfg["scorer"] == "claude" or kind == terminal.DESKTOP) and not shutil.which("claude"):
+            need = "the scorer runs `claude -p`" if cfg["scorer"] == "claude" else "it installs the mod"
+            self.warn(f"`claude` is not on PATH: {need}. Install Claude Code, or run "
                       "setup from a shell where `claude` works.")
             self.todo.append("Make `claude` available on PATH, then run `claude-focus setup` again.")
         return kind
+
+    # 3 (Claude Desktop)
+    def desktop_config(self):
+        cfg = store._read(store.CONFIG, {})
+        if cfg.get("terminal") == terminal.DESKTOP:
+            self.done("config: the sessions run in Claude Desktop (\"terminal\": \"desktop\")")
+            return
+        self.change(f"write {store.CONFIG} (\"terminal\": \"desktop\")")
+        if not self.dry_run:
+            store.ensure()
+            store._write(store.CONFIG, dict(cfg, terminal=terminal.DESKTOP))
+
+    # 6 (Claude Desktop)
+    def mod(self):
+        """Install the claude-focus mod from this package's folder (mod_dir)
+        at the user scope: it shows the queue in every session, in Claude
+        Desktop and in a terminal, and takes wake-ups (desktop.send)."""
+        claude = shutil.which("claude")
+        folder = mod_dir()
+        if not claude:
+            return  # checks said so
+        if not os.path.isfile(os.path.join(folder, ".claude-plugin", "plugin.json")):
+            self.warn(f"the claude-focus mod is not in this install ({folder})")
+            self.todo.append("Reinstall claude-focus, then run `claude-focus setup --desktop` again.")
+            return
+        if _mod_installed(claude):
+            self.done("the claude-focus mod is installed in Claude Code")
+            return
+        self.change(f"install the claude-focus mod in Claude Code (from {folder})")
+        if self.dry_run:
+            return
+        r = _run([claude, "plugin", "install", MOD_NAME, "--marketplace", folder, "--scope", "user", "--json"])
+        if r is None or r.returncode:
+            why = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1] if r else "it did not run"
+            self.warn(f"the mod was not installed: {why}")
+            self.todo.append(f"Install the mod: claude plugin install {MOD_NAME} --marketplace \"{folder}\"")
+            return
+        print("    Sessions that run now load it after a restart (or /reload-plugins).")
 
     # 2 (herdr)
     def herdr_api(self, path):
@@ -426,7 +489,7 @@ class Setup:
             print("    (macOS may ask once more whether the service may control iTerm2: allow it)")
         deadline = time.time() + SERVICE_WAIT
         while time.time() < deadline:
-            m = re.search(r"service connected to (\S+)", _log_since(before))
+            m = re.search(r"service connected to (.+?) \(pid", _log_since(before))
             if m:
                 self.done(f"the service reached {m.group(1)}")
                 return
@@ -454,6 +517,9 @@ class Setup:
     def run(self):
         print("claude-focus setup" + (" (dry run: nothing changes)" if self.dry_run else ""))
         kind = self.checks()
+        if kind == terminal.DESKTOP:
+            self.run_desktop()
+            return
         path = herdr.socket_path()
         api = self.herdr_api(path) if kind == terminal.HERDR else self.iterm_api()
         self.config()
@@ -472,6 +538,21 @@ class Setup:
                 self.free_terminals(info)
         self.service(kind)
         self.focus_window(kind, api, info)
+        self.finish()
+
+    def run_desktop(self):
+        """A computer whose sessions all run in Claude Desktop: no terminal
+        to set up; the mod is where the queue shows."""
+        self.desktop_config()
+        self.config()
+        self.hook()
+        self.rule()
+        self.mod()
+        self.service(terminal.DESKTOP)
+        self.done("the queue: in a session in Claude Desktop, /claude-focus opens it beside the conversation")
+        self.finish()
+
+    def finish(self):
         print()
         if self.todo:
             print("Still to do:")
@@ -512,6 +593,11 @@ def uninstall(purge=False):
             _replace(HERDR_CONFIG, text)
             herdr.call(herdr.socket_path(), "server.reload_config")
             print(f"  - the herdr keys removed from {HERDR_CONFIG}")
+    claude = shutil.which("claude")
+    if claude and _mod_installed(claude):
+        _run([claude, "plugin", "uninstall", MOD_ID, "--json"])
+        _run([claude, "plugin", "marketplace", "remove", MOD_MARKETPLACE, "--json"])
+        print("  - the claude-focus mod removed from Claude Code")
     if purge:
         shutil.rmtree(store.DIR, ignore_errors=True)
         print(f"  - {store.DIR} removed")
@@ -521,6 +607,25 @@ def uninstall(purge=False):
 
 
 # ---- helpers ------------------------------------------------------------------
+
+def _run(argv, timeout=120):
+    """A `claude` command's result, or None when it did not run."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, **system.HIDDEN)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _mod_installed(claude):
+    """Is the claude-focus mod installed at the user scope (`claude plugin list`)?"""
+    r = _run([claude, "plugin", "list", "--json"], timeout=60)
+    try:
+        plugins = json.loads(r.stdout) if r and r.returncode == 0 else []
+    except ValueError:
+        return False
+    return any(p.get("id") == MOD_ID and p.get("scope") == "user" for p in plugins if isinstance(p, dict))
+
 
 def _replace(path, text):
     tmp = path + ".tmp"

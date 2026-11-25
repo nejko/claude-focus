@@ -2,6 +2,7 @@
 the link that opens one, and the focus screen's Enter, tag and wake-up for it."""
 import asyncio
 import datetime as dt
+import io
 import json
 import os
 import tempfile
@@ -302,6 +303,38 @@ class ModTest(unittest.TestCase):
         self.assertIn("not taken the last message", why)
         self.assertEqual(inbox("d"), "[claude-focus wake-up] go on")
         self.assertEqual(sorted(os.listdir(os.path.dirname(desktop.inbox_path("d")))), ["d.txt"])
+
+    def test_an_emptied_message_counts_as_taken(self):
+        # Where the mod cannot move the file away, it reads it and empties it.
+        beat("d")
+        desktop.send("d", "first")
+        open(desktop.inbox_path("d"), "w").close()
+        self.assertEqual(desktop.send("d", "second"), (True, ""))
+        self.assertEqual(inbox("d"), "second")
+
+    def test_a_half_written_heartbeat_is_read_again(self):
+        beat("d")
+        good = open(os.path.join(desktop.mod_dir(), "d.json")).read()
+        reads = iter([good[:10], good])
+        real_load = json.load
+        with mock.patch.object(desktop.json, "load", side_effect=lambda f: real_load(io.StringIO(next(reads)))):
+            self.assertTrue(desktop.mod_alive("d"))
+
+    def test_old_files_of_the_mod_are_removed(self):
+        beat("old")
+        beat("new")
+        inbox_dir = os.path.dirname(desktop.inbox_path("x"))
+        os.makedirs(inbox_dir)
+        for name, text in (("old.taken", "x"), ("empty.txt", ""), ("waiting.txt", "a message")):
+            with open(os.path.join(inbox_dir, name), "w") as f:
+                f.write(text)
+        day_ago = time.time() - 25 * 3600
+        for path in (os.path.join(desktop.mod_dir(), "old.json"), os.path.join(inbox_dir, "old.taken"),
+                     os.path.join(inbox_dir, "empty.txt"), os.path.join(inbox_dir, "waiting.txt")):
+            os.utime(path, (day_ago, day_ago))
+        self.assertEqual(desktop.prune(), 3)
+        self.assertEqual(sorted(os.listdir(desktop.mod_dir())), ["inbox", "new.json"])
+        self.assertEqual(os.listdir(inbox_dir), ["waiting.txt"])  # a message not taken stays
 
 
 class ModWakeTest(unittest.TestCase):

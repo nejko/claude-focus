@@ -187,7 +187,7 @@ link `bin/claude-focus` onto your PATH).
 
 ```sh
 claude-focus                  # the focus screen (in its own iTerm2 window or herdr tab)
-claude-focus setup            # set everything up, or check it again
+claude-focus setup            # set everything up, or check it again (--desktop: sessions in Claude Desktop only)
 claude-focus list             # print the queue once (--json: as queue.json holds it)
 claude-focus go               # go to the session at the top of the queue
 claude-focus go <session>     # go to that session; also done and snooze <session> (see "The queue for another view")
@@ -831,14 +831,17 @@ reach NEED YOU. Such a row carries the tag `desktop`. Enter on it (and
 `claude-focus go`) opens that session in Claude Desktop and brings the app
 to the front, in a second or two.
 
-The desktop app gives no pane to read or to type into, so some things work
-differently for these sessions:
+The desktop app gives no pane to read or to type into. The claude-focus mod
+(below) gives a way in: it runs inside each session and submits what the
+engine leaves for it. Some things still work differently for these
+sessions:
 
-- A wake-up is not typed into the session. It shows in NEED YOU as a
-  WAKE-UP that was not sent; go to the session and tell it to continue.
-- A question queued with `claude-focus ask` is not announced to the
-  session. After Enter, the focus screen tells you to ask the session for
-  it.
+- A wake-up goes through the mod, as a prompt of its own once the session
+  is idle. Without the mod it shows in NEED YOU as a WAKE-UP that was not
+  sent; go to the session and tell it to continue.
+- A question queued with `claude-focus ask` is passed on through the mod
+  after Enter, as in a terminal. Without the mod, the focus screen tells
+  you to ask the session for it.
 - The app does not say which session you look at. Going to a session from
   the queue counts as seeing it; opening it in the app by hand does not.
 - `x` does not close such a session. Archive it in the app.
@@ -848,15 +851,44 @@ claude-focus opens a session with a link,
 `claude://code/continue?session=<id>`. The app uses links of this kind
 itself, but they are not documented, so an update of the app can break the
 jump. A link reaches only the sessions of the account that the app is
-signed in to. Tested on macOS with Claude Desktop 6.6395, not yet on
-Windows.
+signed in to. Tested with Claude Desktop 6.6395 on macOS and 6.28899 on
+Windows 11.
 
 **Without a terminal.** When neither herdr nor iTerm2 runs and Claude
 Desktop hosts sessions, the service runs with no terminal at all
-(`claude-focus status` says so). Set `"terminal": "desktop"` to keep it
-that way. The focus screen then runs in any terminal window.
-`claude-focus setup` does not cover such a computer yet: it still sets up
-herdr or iTerm2.
+(`claude-focus status` says so). For a computer whose sessions all run in
+Claude Desktop, run
+
+```sh
+claude-focus setup --desktop
+```
+
+It sets `"terminal": "desktop"`, adds the hook and the rule for waits as
+for a terminal, installs the claude-focus mod in Claude Code, and starts
+the service. It needs `claude` on PATH. A focus screen can still run in any
+terminal window.
+
+### The claude-focus mod
+
+The mod (the folder `claude_focus/mod` in the package) is a Claude Code
+plugin, `focus-queue`, that shows the queue inside every session: a pane
+that `/claude-focus` opens, with a button per session that goes there, and a line above the
+prompt when another session needs you more. It works in Claude Desktop's
+Code tab and in a terminal. It also writes a heartbeat,
+`~/.claude-focus/mod/<session id>.json`, and submits the text of
+`~/.claude-focus/mod/inbox/<session id>.txt` when the engine leaves one
+there: that is how wake-ups and queued questions reach a session in
+Claude Desktop. `claude-focus setup --desktop` installs it; by hand:
+
+```sh
+claude plugin install focus-queue --marketplace <the claude_focus/mod folder>
+```
+
+Claude Code reads it from that folder, so an update of claude-focus
+updates the mod; sessions load it at their next start. Its options
+(`claude plugin configure focus-queue`): `command`, the program it runs
+for go, done and snooze (default `claude-focus`), and `language`, `en` or
+`sl`.
 
 ### The queue for another view
 
@@ -1044,6 +1076,9 @@ All under `~/.claude-focus/` (mode 700):
   is the engine.
 - `queue.json`: the queue as the engine sees it now, for a view outside the
   focus screen (see "The queue for another view").
+- `mod/`: the claude-focus mod's heartbeats, one file per session, and
+  `mod/inbox/`, the messages the engine leaves for it (see "The
+  claude-focus mod").
 - `history.db`: the search over past sessions (see "Past sessions"): the
   text of your messages and Claude's replies, copied from the transcripts.
   Delete it at any time; the service builds it again.
