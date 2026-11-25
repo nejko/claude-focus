@@ -18,6 +18,7 @@ TEMPLATE = os.path.join(os.path.dirname(__file__), "priorities.template.md")
 DEFAULT_CONFIG = {
     "user_name": "the user",            # how messages to sessions and the scorer name you, e.g. "Ana"
     "user_role": "",                    # optional, for the scorer: "the CEO of two companies"
+    "language": "en",                   # "en" or "sl": messages into sessions, wake-up reasons, the scorer's line (lang.py)
     "companies": {},                    # folder name prefix -> company label, e.g. {"acme": "Acme"}
     "scorer": "claude",                 # "claude" (your Claude Code login) or "jev" (TypeSafe or OpenRouter key)
     "jev_model": "jev-latest",

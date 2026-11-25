@@ -9,7 +9,7 @@ the session needs the user; the company comes from the folder name."""
 import datetime as dt
 import os
 
-from . import ask, scorer, store
+from . import ask, lang, scorer, store
 
 USD_PER_INPUT_TOKEN = 0.042 / 1_000_000
 CREDENTIALS = os.path.normpath(os.path.expanduser("~/.config/claude-focus/credentials"))
@@ -24,7 +24,7 @@ LEVELS = [
     "Today: a client-facing message ready to send, a deadline within 3 days, a colleague or client blocked by {user}",
     "Drop everything: live security or data exposure, production broken for clients, a legal, tax or customs deadline today or tomorrow",
 ]
-LEVEL_SHORT = ["nothing needed", "whenever", "this week", "today", "drop everything"]
+LEVEL_SHORT = [lang.TEXTS[f"jev_level_{i}"]["en"] for i in range(len(LEVELS))]  # in the reason (lang.text)
 KINDS = {
     "decision": "{User} must choose between options or answer a question",
     "action": "{User} must do something themselves: send, sign, ship, click, pay",
@@ -95,6 +95,12 @@ def questions():
     }
 
 
+def fallback_ask(kind):
+    """The row's line when the session's own text gives none: what the kind
+    means (KINDS), or in Slovenian a line of its own (config "language")."""
+    return store.say(KINDS[kind]) if lang.current() == "en" else lang.text("jev_ask_" + kind)
+
+
 def to_result(answers, sess, screen, last_text, input_tokens, model, companies=None):
     """Map jev's typed answers to the queue's score fields (pure; tested)."""
     pr = answers["priority"]
@@ -107,11 +113,12 @@ def to_result(answers, sess, screen, last_text, input_tokens, model, companies=N
     return {
         "priority": max(1, min(100, round(level / 4 * 100))),
         "kind": kind,
-        "ask": ask.extract(screen, last_text, sess["status"]) or store.say(KINDS[kind]),
+        "ask": ask.extract(screen, last_text, sess["status"]) or fallback_ask(kind),
         "effort_min": int(answers["effort"]["choice"]),
         "deadline": "",
         "pending_until": "",
-        "reason": f"jev: {LEVEL_SHORT[top]} ({top_p:.0%}), confidence {float(pr.get('confidence', 0)):.2f}",
+        "reason": lang.text("jev_reason", level=lang.text(f"jev_level_{top}"), share=f"{top_p:.0%}",
+                            confidence=f"{float(pr.get('confidence', 0)):.2f}"),
         "level": top, "level_p": round(top_p, 2),  # the main answer: 0 = nothing needed
         "company": ask.company(sess["cwd"], companies or {}),
         "confidence": float(pr.get("confidence", 0)),

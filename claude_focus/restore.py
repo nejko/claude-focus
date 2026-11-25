@@ -15,7 +15,7 @@ import time
 from . import pending as pend
 from . import sessions as sessions_mod
 from . import sleep
-from . import store, system
+from . import lang, store, system
 
 HISTORY = os.path.join(store.DIR, "layouts.jsonl")
 TUI_FILE = os.path.join(store.DIR, "tui.json")
@@ -367,8 +367,8 @@ def shell_line(p):
     if p["kind"] == "focus":
         return "claude-focus"
     cmd = " ".join(["claude", *map(shlex.quote, p.get("flags") or []), "--resume", p["sessionId"]])
-    message = RESUME_MESSAGES.get(p.get("status"))
-    if message:  # `claude -r <id> "<prompt>"` sends it as the first message
+    message = lang.text("restore_" + p["status"]) if p.get("status") in RESUME_MESSAGES else ""
+    if message:  # `claude -r <id> "<prompt>"` sends it as the first message (in the configured language)
         cmd += " " + shlex.quote(store.say(message))
     return f"cd {shlex.quote(p['cwd'])} && {cmd}"
 

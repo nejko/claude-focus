@@ -56,7 +56,10 @@ Set them when you install the plugin, or later in `/config`.
   it (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`; on Windows
   `%USERPROFILE%\.local\bin\claude-focus.exe`), because a session that the
   desktop app starts may not have those folders on its PATH.
-- `language`: `en` (English, the default) or `sl` (Slovenian).
+- `language`: `en` (English, the default) or `sl` (Slovenian): the pane's own
+  words, and the kinds of rows (`decision` shows as "odločitev"). A row's
+  line and a wake-up's reason come from the engine: claude-focus's own
+  setting `"language"` in its `config.json` puts those into Slovenian.
 
 ## Files
 

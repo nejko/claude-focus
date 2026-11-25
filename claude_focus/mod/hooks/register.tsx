@@ -469,7 +469,7 @@ const full = (
     <Box flexDirection="column">
       <Box flexWrap="wrap" columnGap={2}>
         {title(row.session, row.priority === null ? '' : `${row.priority} `, row.name, [
-          row.kind,
+          t.kind(row.kind),
           row.hasDialog ? t.dialog : '',
           mine(row.session),
         ])}
@@ -483,7 +483,7 @@ const full = (
   const todo = (row: TodoRow) => (
     <Box flexDirection="column">
       <Box flexWrap="wrap" columnGap={2}>
-        {title(row.session, '', row.name, [row.kind, mine(row.session)])}
+        {title(row.session, '', row.name, [t.kind(row.kind), mine(row.session)])}
         {small('done', row.session)}
       </Box>
       {under(row.text)}

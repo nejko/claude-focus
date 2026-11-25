@@ -383,8 +383,9 @@ There are two scorers (config `scorer`):
   jev writes no text. An open question shows with its own text. Otherwise,
   when jev says the session needs you, Claude Haiku 5.5 (`ask_model`) writes
   the one-line request from the last message and the screen: the immediate
-  next step, in the message's language. That is a second `claude -p` call
-  for those sessions only, measured at $0.0002 to $0.0006. With
+  next step, in the message's language (in Slovenian with `"language":
+  "sl"`). That is a second `claude -p` call for those sessions only,
+  measured at $0.0002 to $0.0006. With
   `"ask_model": ""`, or when that call fails, the line comes from the
   session itself: the first item under a "Needed from you" style heading, a
   "nothing needs you" sentence, Claude Code's recap line, or the first
@@ -462,6 +463,11 @@ Safety rules of the waker:
   NEED YOU with a red wake-up note (priority at least 70), and the wake-up is
   typed later, when the same session is at an empty prompt again and you are
   not in its pane.
+- A wake-up that an open question dialog held back is typed after you
+  answer it: answering lets the turn go on, and the wake-up follows, once,
+  when that turn has ended. It is dropped when the session set a newer wait
+  meanwhile, when you marked the session done, or after 24 hours. The same
+  holds in Claude Desktop, through the mod.
 - Only one process runs the waker (the service, or a focus screen when no
   service runs), so a wake-up is never typed twice.
 - A check's output is not put into the wake-up message (it can carry text
@@ -842,8 +848,11 @@ sessions:
 - A question queued with `claude-focus ask` is passed on through the mod
   after Enter, as in a terminal. Without the mod, the focus screen tells
   you to ask the session for it.
-- The app does not say which session you look at. Going to a session from
-  the queue counts as seeing it; opening it in the app by hand does not.
+- Claude Desktop keeps, for each session, when it was last in front. The
+  engine reads that (the app's own session records, which are not
+  documented), so opening a session in the app by hand counts as seeing
+  it, as going there from the queue does: the to-do "Read its answer to
+  your message" is done once you open the session after its turn ended.
 - `x` does not close such a session. Archive it in the app.
 - The scorer reads the transcript alone, without the screen.
 
@@ -888,7 +897,10 @@ Claude Code reads it from that folder, so an update of claude-focus
 updates the mod; sessions load it at their next start. Its options
 (`claude plugin configure focus-queue`): `command`, the program it runs
 for go, done and snooze (default `claude-focus`), and `language`, `en` or
-`sl`.
+`sl` (the pane's own words and the kinds of rows). For Slovenian
+everywhere, also set `"language": "sl"` in claude-focus's `config.json`
+(see "Configuration"): it covers what the engine writes, such as the
+wake-up messages and the scorer's line.
 
 ### The queue for another view
 
@@ -1028,6 +1040,7 @@ focus screen opens again.
 |---|---|---|
 | `user_name` | `"the user"` | How the messages to sessions and the scorer name you |
 | `user_role` | `""` | One phrase about you, for the scorer |
+| `language` | `"en"` | `"en"` or `"sl"` (Slovenian): the language of what claude-focus types or submits into sessions (wake-ups, queued questions, reminders), of the reasons a wake-up shows with, of the queue's own row texts, of what `go`, `done` and `snooze` print, and of the scorer's one-line request and reason. The prefixes such as `[claude-focus wake-up]` stay as they are. The focus screen and the log stay English. The mod has an option of its own for its pane (see "The claude-focus mod") |
 | `companies` | `{}` | Folder name prefix to company label, shown with the score |
 | `scorer` | `"claude"` | `"claude"` or `"jev"` (TypeSafe or OpenRouter key) |
 | `scorer_model` | `"claude-sonnet-5-5"` | The model of the claude scorer |

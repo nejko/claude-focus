@@ -26,6 +26,7 @@ import re
 import shlex
 import time
 
+from . import lang
 from . import sessions as sessions_mod
 from . import wakefail
 
@@ -41,9 +42,12 @@ AGENT_ID = re.compile(r"a?[0-9a-f]{15,20}")  # SendMessage to an in-process agen
 # The entry's own time follows its uuid; a "timestamp" inside a message is escaped (\\").
 TIMESTAMP = re.compile(rb'"uuid":"[0-9a-f-]{36}","timestamp":"([^"]+)"')
 WORDS = (b"CronCreate", b"CronDelete", b"ScheduleWakeup", b"SendMessage", b'"peer"')
-ASLEEP_NOTE = (" (claude-focus ended this session's process while it waited, to free memory, and resumed it "
-               "now: background tasks, cron jobs and MCP connections of the old process are gone, and "
-               "browser tab ids may have changed.)")
+ASLEEP_NOTE = lang.TEXTS["asleep_note"]["en"]
+
+
+def asleep_note():
+    """What a wake-up message of a resumed session ends with, in the configured language."""
+    return lang.text("asleep_note")
 
 
 def record(s, pane, tty, flags, turn, now_ms):

@@ -15,7 +15,7 @@ from . import costs, folders, look
 from . import pending as pend
 from . import queue as q
 from . import __version__, asks, history, restore, scorer, sessions as sessions_mod, store, system, terminal
-from . import desktop, snapshot, themes, update, watch
+from . import desktop, lang, snapshot, themes, update, watch
 from . import health
 from . import sleep as sleeping
 from . import tabname, wakefail
@@ -41,6 +41,7 @@ SNAPSHOT_SECONDS = 10     # how often the engine saves the layout for a restore
 ANSWER_POLL = 0.4         # seconds between two looks at a dialog the user went to answer
 SEEN_WRITE_SECONDS = 30   # while the user stays in one pane, how often its "seen" time is written
 SEEN_KEEP_DAYS = 14
+BLOCKED_KEEP_H = 24       # hours that a wake-up held back by a dialog may still go (retry_wakeups)
 ENDED_GRACE = 60          # seconds after a session ended in which its pane must be back at a bare shell
 SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose shell is starting
 REDRAW_EVERY_S = 300      # at most one Ctrl-L (a full redraw) per session in this long (_readable)
@@ -58,9 +59,7 @@ START_KINDS = [("n", "New session", ""), ("c", "Continue the last session", " --
 # how long one session waits for its next reminder, and the reminder.
 NUDGE_KINDS = ("decision", "action", "review", "login")
 NUDGE_PAUSE_S = 1800
-NUDGE_TEXT = ("[claude-focus reminder] Your last message leaves {user} a decision or a step, but you did not ask "
-              "with AskUserQuestion. Ask it now with AskUserQuestion: one question per decision, each option a "
-              "concrete action. If nothing is needed from {user}, say so in one line.")
+NUDGE_TEXT = lang.TEXTS["nudge"]["en"]  # sent in the configured language (lang.text("nudge"))
 # The settings that i shows and changes (config.json), in this order: key,
 # its kind (bool, str, a list of choices where "" is off, or "themes"), and
 # what it does. The rest of the config is for the file (README, Configuration).
@@ -275,6 +274,7 @@ class App:
         self.typed_check = {}     # session id -> the statusSince whose transcript was read (pending_tick)
         self.seen_sid = None      # the session whose pane had the user's keys at the last poll
         self.seen_written = 0     # Unix ms of the last write of state["seen"]
+        self.desktop_seen = {}    # session id -> the Claude Desktop focus time written to state["seen"]
         self.terminals = []       # the free terminals (see _free_terminals); only a focus window reads them
         self.claude_panes = {}    # iterm session id -> (session name, Unix s last seen) of panes that ran a session
         self.pal = look.DARK      # the colors now: config "theme" for the terminal's appearance
@@ -703,7 +703,7 @@ class App:
         pane = self.pane_of(s)
         if not pane or not now or now != ("idle", s["statusSince"]):
             return  # it has moved on since it was scored
-        ok, why = await self.bridge.send_prompt(pane, store.say(NUDGE_TEXT))
+        ok, why = await self.bridge.send_prompt(pane, store.say(lang.text("nudge")))
         if ok:
             store.update_state(lambda st: st["sessions"].setdefault(s["key"], {}).__setitem__("nudged_at", time.time()))
             store.log(f"nudged {s.get('name')}: ask with AskUserQuestion (scored {sc.get('kind')})")
@@ -886,6 +886,7 @@ class App:
         "seen": session id -> Unix ms, kept since state "seen_since").
         `claude-focus pending` reads it: did they see an answer to their message
         before a later turn, started by a background task, set a wait?"""
+        self._note_seen_desktop()
         cur = next((s["sessionId"] for s in self.sessions if self._user_in(s)), None)
         now = int(time.time() * 1000)
         prev = self.seen_sid
@@ -902,10 +903,41 @@ class App:
                 del seen[sid]
         store.update_state(fn)
 
+    def _note_seen_desktop(self):
+        """A session in Claude Desktop has no pane: there, the time the app
+        says it was last in front (desktop.focused_at) is when the user saw
+        it, also when they opened it by hand."""
+        hosted = {desktop.session_id(s): s["sessionId"] for s in self.sessions if desktop.session_id(s)}
+        if not hosted:
+            return
+        focused = desktop.focused_at()
+        new = {sid: focused[local] for local, sid in hosted.items()
+               if focused.get(local, 0) > self.desktop_seen.get(sid, 0)}
+        if not new:
+            return
+        self.desktop_seen.update(new)
+        now = int(time.time() * 1000)
+
+        def fn(st):
+            seen = st.setdefault("seen", {})
+            for sid, at in new.items():
+                seen[sid] = max(seen.get(sid, 0), at)
+            st.setdefault("seen_since", now)
+        store.update_state(fn)
+
+    def _focused_after(self, s, ms):
+        """True when Claude Desktop had this session in front after ms."""
+        local = desktop.session_id(s)
+        return bool(local) and desktop.focused_at().get(local, 0) > ms
+
     def _answer_seen(self, s, sid, p):
         """The automatic to-do "read its answer" (pend.READ_ANSWER) is done
-        once the user's keys are in the session's pane after the turn ended."""
-        if not p.get("needs_auto") or p.get("needs_done") or not q.turn_ended(s) or not self._user_in(s):
+        once the user's keys are in the session's pane after the turn ended,
+        or, for a session in Claude Desktop, once the app had it in front
+        after the turn ended."""
+        if not p.get("needs_auto") or p.get("needs_done") or not q.turn_ended(s):
+            return
+        if not (self._user_in(s) or self._focused_after(s, s["statusSince"])):
             return
 
         def fn(st):
@@ -951,7 +983,7 @@ class App:
         msg = pend.wake_message(p, reason, output)
         pane = self.pane_of(s)
         if s.get("asleep"):
-            msg += sleeping.ASLEEP_NOTE
+            msg += sleeping.asleep_note()
             ok, why = await self.wake_asleep(s, msg)
         elif not pane and (s.get("jobId") or s.get("kind") == "bg") and s["status"] in q.AT_PROMPT:
             ok, why = await self._wake_background(s, msg)
@@ -967,12 +999,19 @@ class App:
             ok, why = await self.bridge.send_prompt(pane, msg)
         text = "the check succeeded" if reason == "check" else (
             "the check did not succeed in time" if p.get("check") else "the time came")
+        # The record shows in the queue, so its reasons are kept in the user's
+        # language (lang.render); the log and the flash stay English.
+        woke = {"at": int(time.time() * 1000), "reason": lang.render(text, self.cfg), "delivered": ok,
+                "why_not": lang.render(why, self.cfg), "stamp": s["statusSince"], "message": msg}
+        if not ok and s["status"] == "waiting" and not s.get("asleep"):
+            # An open dialog held it back. Its answer changes the session's
+            # state, so retry_wakeups sends it once the turn after the answer
+            # has ended, though the state is not the same any more.
+            woke["blocked_by_dialog"] = True
 
         def fn(st):
             st.get("pending", {}).pop(s["sessionId"], None)
-            st["sessions"].setdefault(s["key"], {})["woke"] = {
-                "at": int(time.time() * 1000), "reason": text, "delivered": ok,
-                "why_not": why, "stamp": s["statusSince"], "message": msg}
+            st["sessions"].setdefault(s["key"], {})["woke"] = woke
         store.update_state(fn)
         store.log(f"wake {s.get('name')}: {text}; " + ("message sent" if ok else f"not sent ({why})"))
         self.flash(f"Woke {s.get('name')}: {text}" + ("" if ok else f" (not sent: {why})"))
@@ -1246,8 +1285,8 @@ class App:
             after = lambda: asks.clear(s["sessionId"], "passed on: the user came to it")  # noqa: E731
         elif item.get("woke"):
             message = pend.late_wake_message(item["woke"])
-            if sleeping.ASLEEP_NOTE not in message:
-                message += sleeping.ASLEEP_NOTE
+            if sleeping.asleep_note() not in message:
+                message += sleeping.asleep_note()
             key = s["key"]
 
             def after():
@@ -1359,13 +1398,27 @@ class App:
         an unread screen) when its session is at an empty prompt again, in
         the same state. Not while the user is in that pane: they may type there.
         A session in Claude Desktop gets it once the claude-focus mod runs
-        there (desktop.send)."""
+        there (desktop.send).
+
+        One that an open dialog held back (fire: blocked_by_dialog) goes in
+        another state too: answering the dialog starts the rest of the turn,
+        and the wake-up follows when that turn has ended. It is dropped when
+        the session set a newer wait meanwhile, when the user marked the
+        session done, or after BLOCKED_KEEP_H hours."""
+        now_ms = time.time() * 1000
         for s in self.sessions:
             e = state["sessions"].get(s["key"], {})
             wk = e.get("woke")
-            if (not wk or wk.get("delivered") or wk.get("stamp") != s["statusSince"]
-                    or s["status"] not in q.AT_PROMPT or e.get("dismissed_stamp") == s["statusSince"]
-                    or self._user_in(s)):
+            if not wk or wk.get("delivered"):
+                continue
+            if wk.get("stamp") != s["statusSince"]:
+                if not wk.get("blocked_by_dialog"):
+                    continue  # the state it was for has passed
+                gone = self._blocked_wake_gone(s, e, wk, state, now_ms)
+                if gone:
+                    self._drop_wake(s, wk, gone)
+                    continue
+            if s["status"] not in q.AT_PROMPT or e.get("dismissed_stamp") == s["statusSince"] or self._user_in(s):
                 continue
             pane = self.pane_of(s)
             if pane:
@@ -1444,6 +1497,28 @@ class App:
             store.update_state(put)
             store.log(f"wake {s.get('name')}: sent again after the API error "
                       f"(try {failed['tries'] + 1} of {wakefail.MAX_TRIES})")
+
+    @staticmethod
+    def _blocked_wake_gone(s, e, wk, state, now_ms):
+        """Why a wake-up that a dialog held back no longer goes, or None."""
+        if now_ms - wk["at"] > BLOCKED_KEEP_H * 3600000:
+            return f"it is older than {BLOCKED_KEEP_H} h"
+        newer = (state.get("pending") or {}).get(s["sessionId"])
+        if newer and (newer.get("set_at") or 0) > wk["at"]:
+            return "the session set a newer wait"
+        if e.get("dismissed_stamp") == s["statusSince"]:
+            return f"{store.user()} marked it done"
+        return None
+
+    def _drop_wake(self, s, wk, why):
+        key, at = s["key"], wk["at"]
+
+        def fn(st):
+            e = st["sessions"].get(key, {})
+            if (e.get("woke") or {}).get("at") == at:
+                e.pop("woke")
+        store.update_state(fn)
+        store.log(f"wake {s.get('name')}: the one from {pend.fmt_ms(at)} that a dialog held back is dropped: {why}")
 
     # ---- selection and actions -------------------------------------------
 
@@ -2103,7 +2178,7 @@ class App:
                 else:
                     when = q.parse_when(self.buf, dt.datetime.now())
                     if when and when > dt.datetime.now():
-                        self.snooze(when, f"snoozed until {self.buf}")
+                        self.snooze(when, lang.text("snoozed_until", self.cfg, when=self.buf))
                     else:
                         self.flash("Use HH:MM, +2h, +30m, +1d or YYYY-MM-DD HH:MM.")
                 self.mode = "main"

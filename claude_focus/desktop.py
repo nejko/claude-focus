@@ -24,6 +24,7 @@ Bridge is the terminal of a computer where no terminal runs the sessions
 (terminal.DESKTOP): it has no panes. With iTerm2 or herdr as the terminal, a
 session in Desktop is one without a pane, and Enter still goes to it.
 """
+import glob
 import json
 import os
 import re
@@ -93,6 +94,65 @@ def running():
     """Does Claude Desktop host a Claude Code process now? A session, or one
     of the processes it keeps ready for the next one."""
     return any(r.get("entrypoint") == ENTRYPOINT for r in sessions.registry() or [])
+
+
+# Claude Desktop keeps a record of each session of its Code tab, with the time
+# the session was last in front (lastFocusedAt, Unix ms): it changes when the
+# user opens the session in the app, by hand or for a link. The records are
+# not documented, so an update of the app can move them or change their
+# fields; then focused_at finds none, and only going there from the queue
+# counts as seeing a session. Seen with Claude Desktop 6.6395 on macOS and
+# 6.28899 on Windows (MSIX), 2026-11-25.
+RECORDS = os.path.join("claude-code-sessions", "*", "*", "local_*.json")  # <account>/<org>/local_<id>.json
+_records = {}  # path -> (mtime_ns, Desktop's session id or None, lastFocusedAt or None)
+
+
+def app_folders():
+    """The folders where Claude Desktop keeps its data on this computer."""
+    if system.WINDOWS:
+        local, roaming = os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA")
+        # The Store (MSIX) app keeps it in its own folder; an installer's app in AppData\Roaming.
+        return ((glob.glob(os.path.join(local, "Claude-Data", "claude_*")) if local else [])
+                + ([os.path.join(roaming, "Claude")] if roaming else []))
+    if sys.platform == "darwin":
+        return [os.path.expanduser("~/Library/Application Support/Claude")]
+    return []
+
+
+def _read_record(path):
+    """(Desktop's session id, lastFocusedAt) of one record, or (None, None)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        sid, at = rec.get("sessionId"), rec.get("lastFocusedAt")
+    except (OSError, ValueError, AttributeError):  # gone, half written, not an object
+        return None, None
+    if isinstance(sid, str) and ID.match(sid) and isinstance(at, (int, float)) and not isinstance(at, bool):
+        return sid, int(at)
+    return None, None
+
+
+def focused_at():
+    """Desktop's id of each session ("local_...") -> when the user last had
+    it in front, Unix ms. A record is read again only when its file changed,
+    so a poll stays cheap; one that cannot be read counts as none."""
+    found, paths = {}, set()
+    for folder in app_folders():
+        for path in glob.glob(os.path.join(glob.escape(folder), RECORDS)):
+            paths.add(path)
+            try:
+                mtime = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            cached = _records.get(path)
+            if cached is None or cached[0] != mtime:
+                cached = _records[path] = (mtime, *_read_record(path))
+            _, sid, at = cached
+            if sid and at > found.get(sid, 0):
+                found[sid] = at
+    for path in set(_records) - paths:
+        del _records[path]
+    return found
 
 
 def mod_dir():

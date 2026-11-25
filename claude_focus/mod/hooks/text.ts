@@ -40,6 +40,8 @@ export type Texts = {
   days: readonly string[]
   /** A day more than six days away. */
   date: (day: number, month: number) => string
+  /** A row's kind, a code in the queue file (snapshot.py: kind), as a word. */
+  kind: (code: string) => string
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -76,6 +78,29 @@ const en: Texts = {
   failed: 'The command failed.',
   days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   date: (day, month) => `${day} ${MONTHS[month] ?? ''}`,
+  kind: code => code,
+}
+
+/** The kinds that the queue file names, in Slovenian. A code that is not
+ *  here shows as it is. */
+const KINDS_SL: Record<string, string> = {
+  decision: 'odločitev',
+  action: 'opravilo',
+  review: 'pregled',
+  login: 'prijava',
+  info: 'obvestilo',
+  nothing: 'nič',
+  question: 'vprašanje',
+  'your task': 'tvoja naloga',
+  check: 'preverjanje',
+  wait: 'čakanje',
+  snoozed: 'odloženo',
+  later: 'pozneje',
+  busy: 'dela',
+  shells: 'v ozadju',
+  scoring: 'ocenjujem',
+  done: 'opravljeno',
+  seen: 'videno',
 }
 
 const sl: Texts = {
@@ -110,6 +135,7 @@ const sl: Texts = {
   failed: 'Ukaz ni uspel.',
   days: ['ned', 'pon', 'tor', 'sre', 'čet', 'pet', 'sob'],
   date: (day, month) => `${day}. ${month + 1}.`,
+  kind: code => KINDS_SL[code] ?? code,
 }
 
 export const texts = (language: unknown): Texts => (language === 'sl' ? sl : en)

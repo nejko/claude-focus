@@ -15,7 +15,7 @@ session to ask then (pending.on_prompt)."""
 import json
 import time
 
-from . import store
+from . import lang, store
 
 PREFIX = "[claude-focus ask]"
 GONE_KEEP_MS = 7 * 86400 * 1000  # how long --show still prints a question that left the queue
@@ -96,13 +96,11 @@ def titles(rec, width=200):
 
 
 def here_message(rec):
-    """What Enter on the to-do types into the session: the user is here now."""
+    """What Enter on the to-do types into the session: the user is here now
+    (in the configured language; the prefix stays, for the prompt hook)."""
     first = rec["questions"][0]["question"]
-    more = f" (and {len(rec['questions']) - 1} more)" if len(rec["questions"]) > 1 else ""
-    return store.say(f'{PREFIX} {{User}} is here for your question {rec["id"]}: "{first[:200]}"{more}. Ask it '
-                     "now with AskUserQuestion, with the questions and options you queued (`claude-focus ask "
-                     "--show` prints them). The queued copy is gone; if you cannot ask now, queue it again "
-                     "with claude-focus ask.")
+    more = lang.text("here_more", n=len(rec["questions"]) - 1) if len(rec["questions"]) > 1 else ""
+    return store.say(lang.text("here", prefix=PREFIX, id=rec["id"], question=first[:200], more=more))
 
 
 def show(rec):

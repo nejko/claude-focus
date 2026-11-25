@@ -11,7 +11,7 @@ import json
 import time
 import os
 
-from . import ask, store
+from . import ask, lang, store
 from .system import HIDDEN, program
 
 SCHEMA = {
@@ -53,7 +53,7 @@ Fields:
 send, sign, ship, click, pay), login ({user} must log in or authenticate somewhere), \
 review (read and approve), info (report only), nothing (the session is done, says \
 that nothing is needed from {user}, or only waits for its own background work).
-- ask: what {user} must do now, imperative, max 100 characters, English. Name what \
+- ask: what {user} must do now, imperative, max 100 characters, {ask_language}. Name what \
 must be decided or done; do not quote option labels or say which option is \
 recommended.
 - effort_min: realistic minutes {user} needs for the ask.
@@ -62,13 +62,18 @@ recommended.
 specific time (for example "Next: the launch check on 1 October at 09:00. Nothing \
 needs your input before then."), that time as YYYY-MM-DDTHH:MM in {user}'s local time \
 (convert a time in another time zone to the local time). Else "".
-- reason: why this score, max 90 characters.
+- reason: why this score, max 90 characters{reason_language}.
 - company: the company or area, one or two words."""
 
 
 def system_prompt():
-    role = store.load_config()["user_role"]
-    return store.say(SYSTEM.replace("{who}", "{user}" + (f", {role}" if role else "")))
+    """SYSTEM for this user: their name and role, and the language (config
+    "language") in which the scorer writes the ask and the reason."""
+    cfg = store.load_config()
+    role = cfg["user_role"]
+    text = SYSTEM.replace("{who}", "{user}" + (f", {role}" if role else ""))
+    text = text.replace("{ask_language}", lang.text("score_ask_language", cfg))
+    return store.say(text.replace("{reason_language}", lang.text("score_reason_language", cfg)))
 
 
 def state_text(sess):
@@ -159,7 +164,7 @@ near the end of the last message (often under a heading such as "Needed from you
 "Next", "One step for you" or "What you need to do"), or the "recap:" line on the screen.
 - Not what the session did, not work that it or another session will do, and not \
 decisions that it only lists for later.
-- Imperative, at most 100 characters, in the language of the last message.
+- Imperative, at most 100 characters, in {ask_language}.
 - Name the concrete thing: the page, file, button, command or person."""
 
 
@@ -175,10 +180,15 @@ def ask_prompt(sess, screen, last_text):
     ])
 
 
+def ask_system():
+    """ASK_SYSTEM for this user; with config "language" "sl" the line is Slovenian."""
+    return store.say(ASK_SYSTEM.replace("{ask_language}", lang.text("ask_line_language")))
+
+
 async def write_ask(sess, screen, last_text, cfg):
     """(line, cost in USD) from cfg["ask_model"]; ("", cost) on failure, and
     the row keeps the line that ask.extract found."""
-    data = await _claude(ask_prompt(sess, screen, last_text), store.say(ASK_SYSTEM), ASK_SCHEMA,
+    data = await _claude(ask_prompt(sess, screen, last_text), ask_system(), ASK_SCHEMA,
                          cfg["ask_model"], sess.get("name"), scoring=False)
     line = ((data or {}).get("structured_output") or {}).get("ask", "")
     return ask.tidy(line) if line else "", (data or {}).get("total_cost_usd") or 0

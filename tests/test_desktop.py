@@ -411,5 +411,246 @@ class SelectTest(unittest.TestCase):
         self.assertIsNone(self.app.sel)
 
 
+class PaneBridge(TerminalBridge):
+    """A terminal whose pane "w1:p1" (session "t") is at an empty prompt and takes what is typed."""
+
+    def __init__(self):
+        super().__init__()
+        self.typed, self.user = [], None
+
+    def user_pane(self):
+        return self.user
+
+    async def prompt_state(self, pane):
+        from claude_focus.screen import EMPTY
+        return EMPTY
+
+    async def send_prompt(self, pane, text):
+        self.typed.append(text)
+        return True, ""
+
+
+class DialogWakeTest(unittest.TestCase):
+    """A wake-up that an open dialog held back goes, once, when the turn that
+    answering the dialog started has ended (App.retry_wakeups)."""
+
+    def setUp(self):
+        scratch_store(self)
+        self.app = appmod.App(desktop.Bridge(), passive=True)
+        beat("d")
+
+    def fire_in_dialog(self, app=None, sid="d"):
+        app = app or self.app
+        s = row(sid, status="waiting", host=None if sid == "t" else LOCAL)
+        app.sessions = [s]
+        asyncio.run(app.fire(s, {"until": STAMP, "note": "the reply"}, "time"))
+        return store.load_state()["sessions"][sid]["woke"]
+
+    def later(self, status="idle", since=STAMP + 60000, app=None, sid="d"):
+        """The dialog was answered: the session works, then is at its prompt, in a new state."""
+        app = app or self.app
+        app.sessions = [row(sid, status=status, statusSince=since, host=None if sid == "t" else LOCAL)]
+        asyncio.run(app.retry_wakeups(store.load_state()))
+
+    def woke(self, sid="d"):
+        return store.load_state()["sessions"].get(sid, {}).get("woke")
+
+    def test_it_is_marked_when_a_dialog_holds_it_back(self):
+        woke = self.fire_in_dialog()
+        self.assertEqual((woke["delivered"], woke.get("blocked_by_dialog")), (False, True))
+        self.assertIsNone(inbox("d"))
+
+    def test_it_goes_once_after_the_turn_that_the_answer_started(self):
+        self.fire_in_dialog()
+        self.later(status="busy")
+        self.assertIsNone(inbox("d"))  # not while the turn runs
+        self.later()
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
+        self.assertIn("This wake-up is late", inbox("d"))
+        self.assertTrue(self.woke()["delivered"])
+        os.remove(desktop.inbox_path("d"))
+        self.later(since=STAMP + 120000)
+        self.assertIsNone(inbox("d"))  # once
+
+    def test_a_newer_wait_drops_it(self):
+        woke = self.fire_in_dialog()
+        store.update_state(lambda st: st.setdefault("pending", {}).__setitem__(
+            "d", {"pid": 1, "until": STAMP * 2, "set_at": woke["at"] + 1000}))
+        self.later()
+        self.assertIsNone(inbox("d"))
+        self.assertIsNone(self.woke())
+
+    def test_done_drops_it(self):
+        self.fire_in_dialog()
+        store.update_state(lambda st: st["sessions"]["d"].__setitem__("dismissed_stamp", STAMP + 60000))
+        self.later()
+        self.assertIsNone(inbox("d"))
+        self.assertIsNone(self.woke())
+
+    def test_after_a_day_it_is_dropped(self):
+        self.fire_in_dialog()
+        day_ago = int((time.time() - appmod.BLOCKED_KEEP_H * 3600 - 60) * 1000)
+        store.update_state(lambda st: st["sessions"]["d"]["woke"].__setitem__("at", day_ago))
+        self.later()
+        self.assertIsNone(inbox("d"))
+        self.assertIsNone(self.woke())
+
+    def test_a_wake_up_that_no_dialog_held_back_stays_with_its_state(self):
+        s = row("d", status="busy")
+        self.app.sessions = [s]
+        asyncio.run(self.app.fire(s, {"until": STAMP, "note": "the reply"}, "time"))
+        self.assertNotIn("blocked_by_dialog", self.woke())
+        self.later()
+        self.assertIsNone(inbox("d"))
+        self.assertFalse(self.woke()["delivered"])
+
+    def test_in_a_terminal_too_but_not_while_the_user_is_in_the_pane(self):
+        bridge = PaneBridge()
+        app = appmod.App(bridge, passive=True)
+        self.assertTrue(self.fire_in_dialog(app, "t")["blocked_by_dialog"])
+        self.assertEqual(bridge.typed, [])
+        bridge.user = "w1:p1"
+        self.later(app=app, sid="t")
+        self.assertEqual(bridge.typed, [])  # they may type there: it waits, and is not dropped
+        self.assertIsNotNone(self.woke("t"))
+        bridge.user = None
+        self.later(app=app, sid="t")
+        self.assertEqual(len(bridge.typed), 1)
+        self.assertTrue(bridge.typed[0].startswith(pend.WAKE_PREFIX))
+
+
+class WakeLanguageTest(unittest.TestCase):
+    """The reasons of a wake-up are kept in the user's language (config "language")."""
+
+    def setUp(self):
+        d = scratch_store(self)
+        p = mock.patch.object(store, "CONFIG", os.path.join(d, "config.json"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fire(self, language):
+        store._write(store.CONFIG, {"language": language})
+        app = appmod.App(desktop.Bridge(), passive=True)
+        s = row("d", status="waiting")
+        app.sessions = [s]
+        asyncio.run(app.fire(s, {"until": STAMP, "note": "x"}, "time"))
+        return store.load_state()["sessions"]["d"]["woke"]
+
+    def test_slovenian(self):
+        woke = self.fire("sl")
+        self.assertEqual((woke["reason"], woke["why_not"]), ("prišel je čas", "seja čaka na odgovor na vprašanje"))
+        self.assertTrue(woke["message"].startswith("[claude-focus wake-up] Nastavljeni čas je tu"))
+
+    def test_english(self):
+        woke = self.fire("en")
+        self.assertEqual((woke["reason"], woke["why_not"]), ("the time came", "the session waits on a question"))
+
+
+class DesktopRecordsTest(unittest.TestCase):
+    """Claude Desktop's own session records: when each session was last in front (desktop.focused_at)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        p = mock.patch.object(desktop, "app_folders", return_value=[self.dir])
+        p.start()
+        self.addCleanup(p.stop)
+        desktop._records.clear()
+        self.addCleanup(desktop._records.clear)
+
+    def write(self, account, org, local, record):
+        folder = os.path.join(self.dir, "claude-code-sessions", account, org)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{local}.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(record if isinstance(record, str) else json.dumps(record))
+        return path
+
+    def test_every_account_and_org(self):
+        self.write("acc1", "org1", "local_a", {"sessionId": "local_a", "lastFocusedAt": 1000})
+        self.write("acc2", "org9", "local_b", {"sessionId": "local_b", "lastFocusedAt": 2000, "cwd": "/w"})
+        self.assertEqual(desktop.focused_at(), {"local_a": 1000, "local_b": 2000})
+
+    def test_a_bad_record_is_left_out(self):
+        self.write("a", "o", "local_ok", {"sessionId": "local_ok", "lastFocusedAt": 5})
+        self.write("a", "o", "local_half", '{"sessionId": "local_half", "lastFoc')
+        self.write("a", "o", "local_never", {"sessionId": "local_never", "lastFocusedAt": None})
+        self.write("a", "o", "local_bool", {"sessionId": "local_bool", "lastFocusedAt": True})
+        self.write("a", "o", "local_list", "[1, 2]")
+        self.write("a", "o", "local_id", {"sessionId": "not a local id", "lastFocusedAt": 7})
+        self.assertEqual(desktop.focused_at(), {"local_ok": 5})
+
+    def test_a_record_is_read_again_only_when_it_changed(self):
+        path = self.write("a", "o", "local_a", {"sessionId": "local_a", "lastFocusedAt": 1000})
+        real = desktop._read_record
+        with mock.patch.object(desktop, "_read_record", side_effect=real) as read:
+            desktop.focused_at()
+            desktop.focused_at()
+            self.assertEqual(read.call_count, 1)
+            self.write("a", "o", "local_a", {"sessionId": "local_a", "lastFocusedAt": 3000})
+            st = os.stat(path)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            self.assertEqual(desktop.focused_at(), {"local_a": 3000})
+            self.assertEqual(read.call_count, 2)
+        os.remove(path)
+        self.assertEqual(desktop.focused_at(), {})
+        self.assertEqual(desktop._records, {})
+
+    real_folders = staticmethod(desktop.app_folders)  # setUp replaces it
+
+    def test_where_the_app_keeps_them_on_windows(self):
+        # The Store (MSIX) app's folder, and an installer's app's folder.
+        local, roaming = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.makedirs(os.path.join(local, "Claude-Data", "claude_pzs8sxrjxfjjc"))
+        with mock.patch.object(system, "WINDOWS", True), \
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": local, "APPDATA": roaming}):
+            self.assertEqual(type(self).real_folders(),
+                             [os.path.join(local, "Claude-Data", "claude_pzs8sxrjxfjjc"), os.path.join(roaming, "Claude")])
+
+    def test_where_the_app_keeps_them_on_a_mac(self):
+        with mock.patch.object(system, "WINDOWS", False), mock.patch.object(desktop.sys, "platform", "darwin"):
+            self.assertEqual(type(self).real_folders(), [os.path.expanduser("~/Library/Application Support/Claude")])
+        with mock.patch.object(system, "WINDOWS", False), mock.patch.object(desktop.sys, "platform", "linux"):
+            self.assertEqual(type(self).real_folders(), [])
+
+
+class DesktopSeenTest(unittest.TestCase):
+    """Opening a session in Claude Desktop by hand counts as seeing it (App._note_seen, _answer_seen)."""
+
+    def setUp(self):
+        scratch_store(self)
+        self.app = appmod.App(desktop.Bridge(), passive=True)
+        self.focus = {}
+        p = mock.patch.object(desktop, "focused_at", side_effect=lambda: dict(self.focus))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_apps_focus_time_is_written_as_seen(self):
+        self.app.sessions = [row("d"), row("t", pid=2, host=None)]
+        self.focus = {LOCAL: STAMP + 5000}
+        self.app._note_seen()
+        st = store.load_state()
+        self.assertEqual(st["seen"]["d"], STAMP + 5000)
+        self.assertIn("seen_since", st)
+        self.assertNotIn("t", st["seen"])  # a terminal session: its keys count, not the app
+        with mock.patch.object(store, "update_state") as write:
+            self.app._note_seen()
+            write.assert_not_called()  # nothing new: no write
+        store.update_state(lambda st: st["seen"].__setitem__("d", STAMP + 9000))  # went there from the queue
+        self.focus = {LOCAL: STAMP + 7000}
+        self.app._note_seen()
+        self.assertEqual(store.load_state()["seen"]["d"], STAMP + 9000)  # an older focus does not go back
+
+    def test_read_its_answer_is_done_when_the_app_had_it_in_front_after_the_turn(self):
+        p = {"pid": 1, "until": STAMP * 2, "needs": pend.READ_ANSWER, "needs_auto": True, "needs_done": False}
+        store.update_state(lambda st: st.setdefault("pending", {}).__setitem__("d", dict(p)))
+        s = row("d")
+        self.focus = {LOCAL: STAMP - 1000}  # in front before the turn ended
+        self.app._answer_seen(s, "d", p)
+        self.assertFalse(store.load_state()["pending"]["d"]["needs_done"])
+        self.focus = {LOCAL: STAMP + 1000}  # opened after it
+        self.app._answer_seen(s, "d", p)
+        self.assertTrue(store.load_state()["pending"]["d"]["needs_done"])
+
+
 if __name__ == "__main__":
     unittest.main()

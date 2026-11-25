@@ -10,7 +10,7 @@ import shlex
 import subprocess
 import time
 
-from . import store, system
+from . import lang, store, system
 
 SESSIONS_DIR = os.path.normpath(os.path.expanduser("~/.claude/sessions"))
 ENGINE_LOCK = os.path.join(store.DIR, "engine.lock")
@@ -70,7 +70,7 @@ def app_running():
 
 # The to-do of a wait set in a turn that answers the user's own message. The
 # engine marks it done when their keys are in the session's pane after the turn.
-READ_ANSWER = "Read its answer to your message"
+READ_ANSWER = lang.TEXTS["read_answer"]["en"]  # stored in the configured language (lang.text)
 
 
 def read_answer_reason(state, sess, answer):
@@ -248,35 +248,31 @@ def fmt_ms(ms):
 
 
 def wake_message(p, reason, output=""):
-    """One line (a newline would submit early)."""
+    """One line (a newline would submit early), in the configured language
+    (lang.py); the prefix stays as it is, for the prompt hook."""
     if reason == "time":
-        why = f"The time you set has come ({fmt_ms(p['until'])})"
+        why = lang.text("wake_time", when=lang.when(p["until"]))
         if p.get("check"):
-            why = (f"Your check did not succeed by {fmt_ms(p['until'])} "
-                   f"(last exit code {p.get('last_rc')})")
+            why = lang.text("wake_time_check", when=lang.when(p["until"]), rc=p.get("last_rc"))
     else:
-        why = f"Your check succeeded: `{p['check']}`"
+        why = lang.text("wake_check", check=p["check"])
         # Off by default: the output can carry text from outside (an e-mail),
         # and the session would read it as part of a prompt.
         if output.strip() and store.load_config()["wake_check_output"]:
-            why += f" (output: {' '.join(output.split())[:300]})"
-    note = f' You set this wait for: "{p["note"]}".' if p.get("note") else ""
+            why += lang.text("wake_output", output=" ".join(output.split())[:300])
+    note = lang.text("wake_note", note=p["note"]) if p.get("note") else ""
     if p.get("needs") and not p.get("needs_done"):
-        note += (" {User} has not looked at your last answer yet." if p.get("needs_auto")
-                 else f' {{User}} has not marked your request done yet: "{p["needs"]}".')
-    return store.say(f"{WAKE_PREFIX} {why}.{note}{WAKE_TAIL}")
+        note += lang.text("wake_not_seen") if p.get("needs_auto") else lang.text("wake_needs", needs=p["needs"])
+    return store.say(f"{WAKE_PREFIX} {why}.{note}{lang.text('wake_tail')}")
 
 
-WAKE_TAIL = (" Check the current state now and do the next step you planned. Before any "
-             "irreversible or outward-facing step (send, deploy, publish, pay, delete), ask "
-             "{user}, unless they already approved exactly that step. If you must wait again, run "
-             "claude-focus pending again.")
+WAKE_TAIL = lang.TEXTS["wake_tail"]["en"]
 
 
 def late_wake_message(woke):
     """For a wake-up typed later than its event. Records from before the
     message was saved get a shorter text: the session knows its own wait."""
     if woke.get("message"):
-        return f"{woke['message']} (This wake-up is late: it is from {fmt_ms(woke['at'])}.)"  # said already
-    return store.say(f"{WAKE_PREFIX} Your claude-focus wait ended at {fmt_ms(woke['at'])}: "
-                     f"{woke.get('reason', 'it ended')}.{WAKE_TAIL}")
+        return lang.text("wake_late", message=woke["message"], when=lang.when(woke["at"]))  # said already
+    return store.say(lang.text("wake_ended", prefix=WAKE_PREFIX, when=lang.when(woke["at"]),
+                               reason=woke["reason"] if "reason" in woke else lang.text("it_ended"), tail=lang.text("wake_tail")))

@@ -508,8 +508,10 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
     expect((await ui.find({ type: 'Text', text: /DELAJO/ }))?.text).toBe('DELAJO (1)')
     expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('opravljeno')
     expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('odloži 1 h')
-    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · question · ta seja')
-    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · decision · odprt dialog')
+    // The kinds are words too; the English pane shows their codes (the first test).
+    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('55 site · vprašanje · ta seja')
+    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('70 notes · odločitev · odprt dialog')
+    expect((await ui.find({ key: `go:${OFFER}` }))?.text).toBe('offer · tvoja naloga')
     expect(await ui.find({ type: 'Text', text: 'čaka na: a reply to the mail' })).toBeDefined()
     await ui.unmount()
 

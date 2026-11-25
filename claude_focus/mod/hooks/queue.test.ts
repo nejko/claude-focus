@@ -108,3 +108,36 @@ test('view gives no rows for a file that no engine keeps', () => {
   // Exactly two minutes old is still fresh.
   expect(view({ version: 1, at: NOW - 120_000, sections }, 'b', NOW, en).off).toBe('')
 })
+
+test('the kinds of the queue file as words: codes in English, Slovenian words for sl', () => {
+  const codes = ['decision', 'action', 'review', 'login', 'info', 'nothing', 'question', 'your task']
+  const more = ['check', 'wait', 'snoozed', 'later', 'busy', 'shells', 'scoring', 'done', 'seen']
+
+  for (const code of [...codes, ...more, '', 'something new']) {
+    expect(en.kind(code)).toBe(code)
+  }
+  expect(codes.map(sl.kind)).toEqual([
+    'odločitev',
+    'opravilo',
+    'pregled',
+    'prijava',
+    'obvestilo',
+    'nič',
+    'vprašanje',
+    'tvoja naloga',
+  ])
+  expect(more.map(sl.kind)).toEqual([
+    'preverjanje',
+    'čakanje',
+    'odloženo',
+    'pozneje',
+    'dela',
+    'v ozadju',
+    'ocenjujem',
+    'opravljeno',
+    'videno',
+  ])
+  // A kind that a later engine adds shows as it is.
+  expect(sl.kind('something new')).toBe('something new')
+  expect(sl.kind('')).toBe('')
+})

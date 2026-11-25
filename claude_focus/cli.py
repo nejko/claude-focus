@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from . import store, system, terminal
+from . import lang, store, system, terminal
 
 
 def print_queue(app):
@@ -81,7 +81,7 @@ def cmd_go(ref=None):
         else:
             await app.go_top()
         if app.msg:
-            print(app.msg)
+            print(lang.render(app.msg))  # the pane in Claude Desktop shows it
             await bridge.notify(app.msg)
 
     terminal.run(run)
@@ -121,8 +121,8 @@ def cmd_mark(action, argv):
         elif action == "done":
             app.dismiss()
         else:
-            app.snooze(when, " ".join(argv[2:]) or f"snoozed until {argv[1]}")
-        print(app.msg)
+            app.snooze(when, " ".join(argv[2:]) or lang.text("snoozed_until", when=argv[1]))
+        print(lang.render(app.msg))  # the pane in Claude Desktop shows it
         return 1 if missing else 0
 
     sys.exit(asyncio.run(run()))
@@ -371,7 +371,7 @@ def cmd_pending(argv):
     if not needs:  # the answer to the user's message must reach them
         why = pend.read_answer_reason(store.load_state(), sess,
                                       sessions_mod.last_user_answer(sess.get("cwd"), sid))
-        needs = pend.READ_ANSWER if why else ""
+        needs = lang.text("read_answer") if why else ""  # pend.READ_ANSWER, in the user's language
     auto = bool(why)
     pend.set_pending(sess, until_ms, a.check, every, a.note, needs, needs_auto=auto, needs_from=needs_from)
     parts = []

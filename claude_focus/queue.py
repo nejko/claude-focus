@@ -3,6 +3,7 @@ and compute the effective priority. No I/O here, so tests can drive it."""
 import datetime as dt
 
 from . import wakefail
+from . import lang  # its texts in the language of cfg: no I/O either
 
 UNSCORED_PRIORITY = 50
 # A score came about 17 s after a turn ended (state.json on 2026-10-22), 15 s
@@ -179,7 +180,7 @@ def classify(sessions, state, now, cfg):
             p = pending_of(state, s)
             if p:
                 item["pending"], item["wake"] = p, next_event_ms(p, now_ms)
-                item["why"] = p.get("note") or ("waits for a check" if p.get("check") else "waits")
+                item["why"] = p.get("note") or lang.text("waits_check" if p.get("check") else "waits", cfg)
             item["eff"], item["base"], _ = effective(s, e, now, cfg)
             item["waited_h"] = max(0.0, (now_ms - a["at"]) / 3.6e6)
             out["todo"].append(item)
@@ -194,7 +195,7 @@ def classify(sessions, state, now, cfg):
         if p:
             item["pending"] = p
             item["wake"] = next_event_ms(p, now_ms)
-            item["why"] = p.get("note") or ("waits for a check" if p.get("check") else "waits")
+            item["why"] = p.get("note") or lang.text("waits_check" if p.get("check") else "waits", cfg)
             # A session can wait AND leave the user a task (a draft they must send).
             # It does not wait for their answer, so it goes under YOUR TO-DOS,
             # not NEED YOU; its wait still runs.
@@ -212,7 +213,7 @@ def classify(sessions, state, now, cfg):
                 continue
             if needs and snoozed:  # back at the snooze time, or when the wait wakes it
                 item["wake"] = min(item["wake"], until)
-                item["why"] = e.get("snooze_note") or "snoozed"
+                item["why"] = e.get("snooze_note") or lang.text("snoozed", cfg)
             elif later:  # back at its time, or when the wait wakes it
                 item["wake"] = min(item["wake"], later)
                 item["task_later"] = (later, needs)
@@ -222,13 +223,13 @@ def classify(sessions, state, now, cfg):
         # the engine still types that wake-up when the prompt is empty again.
         # "Done" never hides an open question: it would never come back.
         if e.get("dismissed_stamp") == stamp and s["status"] != "waiting":
-            item["why"] = "you marked it done"
+            item["why"] = lang.text("marked_done", cfg)
             out["free"].append(item)
             continue
         until = e.get("snooze_until")
         if until and e.get("snooze_stamp") == stamp and now_ms < until:
             item["wake"] = until
-            item["why"] = e.get("snooze_note") or "snoozed"
+            item["why"] = e.get("snooze_note") or lang.text("snoozed", cfg)
             out["pending"].append(item)
             continue
         woke = e.get("woke")
@@ -262,15 +263,15 @@ def classify(sessions, state, now, cfg):
             pu = parse_local(sc.get("pending_until"))
             if pu and pu > now:
                 item["wake"] = pu.timestamp() * 1000
-                item["why"] = sc.get("ask") or "waits until then"
+                item["why"] = sc.get("ask") or lang.text("waits_until_then", cfg)
                 out["pending"].append(item)
                 continue
             if nothing_needed(sc):
-                item["why"] = sc.get("ask") or "nothing needed"
+                item["why"] = sc.get("ask") or lang.text("nothing_needed", cfg)
                 out["free"].append(item)
                 continue
             if seen_report(state, s, sc):
-                item["why"], item["seen"] = sc.get("ask") or "you have seen its report", True
+                item["why"], item["seen"] = sc.get("ask") or lang.text("report_seen", cfg), True
                 out["free"].append(item)
                 continue
         # Not scored yet: under WORKING as "scoring" for a while, so it does not
