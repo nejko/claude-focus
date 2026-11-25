@@ -154,15 +154,9 @@ def on_prompt(hook):
     if not sid or prompt.lstrip().startswith("[claude-focus "):
         return None  # a wake-up or restore message from claude-focus, not the user
     state = store.load_state()
+    question = "" if NOT_USER.match(prompt) else take_ask(sid, state)
     if sid not in state.get("pending", {}):
-        ask = (state.get("asks") or {}).get(sid)
-        if ask and not NOT_USER.match(prompt):
-            return (f"[claude-focus] {store.user(cap=True)} typed into this session while your question "
-                    f"{ask['id']} waits in their queue (claude-focus ask). If this answers it, run "
-                    f"`claude-focus ask --clear {ask['id']}`, so it leaves their queue. If it still stands, "
-                    f"{store.user()} is at the keyboard now: ask it with AskUserQuestion in this turn "
-                    f"(`claude-focus ask --show` prints it) and then run `claude-focus ask --clear {ask['id']}`.")
-        return None  # the usual case: one read, no write
+        return question or None  # the usual case: one read, no write
     own = own_session()
     own_pid = own["pid"] if own and own.get("sessionId") == sid else None
     if NOT_USER.match(prompt):
@@ -198,7 +192,36 @@ def on_prompt(hook):
             f"AskUserQuestion at once, also when you wait for something external; set the wait again "
             f"after their answer. Do not queue it with `claude-focus ask`, which is for turns that a "
             f"wake-up, a background result or another session started, when {user} may be away. Do not "
-            f"tell {user} that the session still waits unless you ran it again.")
+            f"tell {user} that the session still waits unless you ran it again."
+            + (f"\n\n{question}" if question else ""))
+
+
+def take_ask(sid, state):
+    """The user typed into a session whose question waits under YOUR TO-DOS:
+    they are at the keyboard, so the question leaves their queue now, and
+    the session asks what still stands with AskUserQuestion in this turn.
+    Before, it stayed queued while the session worked on the answer, and
+    Enter on the to-do typed a second, stale "is here for your question"
+    into the working session (2026-11-25 18:22). Returns the
+    context for Claude, or "" when no question waits."""
+    from . import asks
+    rec = (state.get("asks") or {}).get(sid)
+    if not rec:
+        return ""
+    if rec.get("pid"):
+        own = own_session()
+        if own and own.get("sessionId") == sid and own.get("pid") != rec["pid"]:
+            return ""  # the question of a duplicate window of this conversation
+    user = store.user()
+    if not asks.clear(sid, f"{user} typed into the session"):
+        return ""
+    store.log(f"ask {rec['id']} left the queue, {user} typed: {rec.get('name')}")
+    return (f"[claude-focus] Your question {rec['id']} waited in {user}'s queue (claude-focus ask), and "
+            f"{user} typed this message, so they are at the keyboard: the question left their queue. "
+            f"Take from their message what it answers, and ask whatever still stands with AskUserQuestion "
+            f"in this turn (`claude-focus ask --show` prints the questions with their options). Only if "
+            f"{user} said they are leaving now, queue what still stands again with "
+            f"`claude-focus ask --away`. The questions:\n{asks.titles(rec)}")
 
 
 def kept_message(p):

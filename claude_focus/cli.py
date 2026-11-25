@@ -189,12 +189,20 @@ def cmd_ask(argv):
         elif a.clear and a.clear != rec["id"]:
             print(f"{a.clear} is not queued; {rec['id']} is, and it stays: \"{rec['questions'][0]['question'][:120]}\"")
         else:
-            asks.clear(sid)
+            asks.clear(sid, "the session cleared it")
             print(f"Question {rec['id']} removed: \"{rec['questions'][0]['question'][:120]}\"")
         return
     if a.show:
-        rec = asks.get(sid)
-        print(asks.show(rec) if rec else "No question queued.")
+        rec, left = asks.get(sid), asks.gone(sid)
+        if rec:
+            print(asks.show(rec))
+        elif left:  # passed on: the message that says so points here
+            when = dt.datetime.fromtimestamp(left["gone_at"] / 1000).strftime("%a %H:%M")
+            print(f"No question queued. {left['id']} left the queue on {when} ({left.get('why')}); "
+                  f"these were its questions:")
+            print(asks.show(left))
+        else:
+            print("No question queued.")
         return
     typed = None if a.away else sessions_mod.typed_in_turn_ms(sess.get("cwd"), sid)
     if typed and time.time() * 1000 - typed < TYPED_AT_KEYBOARD_MIN * 60000:

@@ -9,13 +9,16 @@ ranked first once waiting costs something (--costly-after). The session
 works on, or ends its turn with a pending wait that still wakes it. When the
 user comes to the to-do, Enter types here_message into the session, and the
 session asks the question with AskUserQuestion then, while the user is at
-the keyboard (App.go_selected)."""
+the keyboard (App.go_selected). When the user types into the session first, the
+question leaves the queue at once, and the prompt hook gives it back to the
+session to ask then (pending.on_prompt)."""
 import json
 import time
 
 from . import store
 
 PREFIX = "[claude-focus ask]"
+GONE_KEEP_MS = 7 * 86400 * 1000  # how long --show still prints a question that left the queue
 
 
 def validate(questions):
@@ -59,15 +62,37 @@ def put(sess, questions, default="", costly_after=None):
     return rec
 
 
-def clear(sid):
-    """Remove the session's queued question; returns it, or None."""
+def clear(sid, why="removed"):
+    """Remove the session's queued question; returns it, or None. The last
+    one that left stays readable (gone) for `claude-focus ask --show`: the
+    messages that pass it on point there."""
     gone = []
-    store.update_state(lambda st: gone.append((st.get("asks") or {}).pop(sid, None)))
+
+    def fn(st):
+        rec = (st.get("asks") or {}).pop(sid, None)
+        gone.append(rec)
+        if rec:
+            now = int(time.time() * 1000)
+            left = st.setdefault("asks_gone", {})
+            for old in [k for k, v in left.items() if now - v.get("gone_at", 0) > GONE_KEEP_MS]:
+                del left[old]
+            left[sid] = dict(rec, gone_at=now, why=why)
+    store.update_state(fn)
     return gone[0]
 
 
 def get(sid):
     return (store.load_state().get("asks") or {}).get(sid)
+
+
+def gone(sid):
+    """The question of this session that left the queue last (clear), or None."""
+    return (store.load_state().get("asks_gone") or {}).get(sid)
+
+
+def titles(rec, width=200):
+    """The questions of a record, one per line."""
+    return "\n".join(f"- {q['question'][:width]}" for q in rec["questions"])
 
 
 def here_message(rec):

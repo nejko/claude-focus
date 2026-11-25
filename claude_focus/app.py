@@ -1182,7 +1182,7 @@ class App:
         s, message, after = item["s"], None, None
         if sec == "todo" and item.get("ask_q"):
             message = asks.here_message(item["ask_q"])
-            after = lambda: asks.clear(s["sessionId"])  # noqa: E731
+            after = lambda: asks.clear(s["sessionId"], "passed on: the user came to it")  # noqa: E731
         elif item.get("woke"):
             message = pend.late_wake_message(item["woke"])
             if sleeping.ASLEEP_NOTE not in message:
@@ -1423,7 +1423,7 @@ class App:
             self.flash(f"{s.get('name')}: question {rec['id']} not passed on, {why}. Tell it to ask "
                        "its queued question (claude-focus ask --show).", 12)
             return
-        asks.clear(s["sessionId"])
+        asks.clear(s["sessionId"], "passed on: the user came to it")
         store.log(f"ask {rec['id']} passed on to {s.get('name')}")
 
     async def _dialog_snapshot(self, s):
@@ -1749,7 +1749,7 @@ class App:
             self.flash(f"{item['s'].get('name')} asks you a question. Answer it, or snooze it (s).")
             return
         if item and item.get("ask_q"):  # answered some other way: the question leaves the queue
-            asks.clear(item["s"]["sessionId"])
+            asks.clear(item["s"]["sessionId"], "the user removed it (d)")
             text = f"{item['s'].get('name')}: question {item['ask_q']['id']} removed (the session is not told)."
             self.flash(text)
             store.log("key: " + text)

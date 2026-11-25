@@ -495,9 +495,11 @@ to-dos, marked "costly since". Enter on one takes you to the session and
 types `[claude-focus ask] … is here for your question q3: "…". Ask it now
 with AskUserQuestion` into its prompt (only an empty one; a working session
 takes it after its step), so the real dialog opens while you are at the
-keyboard; the queued copy is gone then. `d` removes a question you answered
-some other way, and when you type into the session yourself, the prompt hook
-reminds it to run `claude-focus ask --clear` if that was the answer.
+keyboard; the queued copy is gone then (`--show` still prints it). `d`
+removes a question you answered some other way. When you type into the
+session yourself, the question leaves your queue at once: you are at the
+keyboard, so the prompt hook hands it back to the session, which takes what
+your message answers and asks the rest with AskUserQuestion in that turn.
 
 A session that sits in an open dialog shows `◆ dialog open` and how long,
 in NEED YOU. `ask_nudge` never reminds a session that has a question queued.

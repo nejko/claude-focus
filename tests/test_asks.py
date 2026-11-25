@@ -165,10 +165,55 @@ class EnterTest(unittest.TestCase):
             asyncio.run(self.app._nudge(row(), {"kind": "decision", "level": 2, "level_p": 0.8}))
         self.app.bridge.send_prompt.assert_not_awaited()
 
-    def test_typing_in_the_session_points_to_clear(self):
-        text = pending.on_prompt({"session_id": "sid", "prompt": "merge it"})
-        self.assertIn("claude-focus ask --clear", text)
-        self.assertIsNone(pending.on_prompt({"session_id": "sid", "prompt": "[claude-focus wake-up] x"}))
+    def test_show_prints_a_question_that_was_passed_on(self):
+        # The message that passes it on says --show prints it: so it must.
+        asyncio.run(self.app.deliver_ask(row(), "p1", self.rec))
+        with mock.patch.object(pending, "own_session", return_value=SESS), mock.patch("builtins.print") as out:
+            cli.cmd_ask(["--show"])
+        said = " ".join(str(c.args[0]) for c in out.call_args_list)
+        self.assertIn("left the queue", said)
+        self.assertIn("Merge now?", said)
+
+
+class TypedTest(unittest.TestCase):
+    """Nejc typed into a session while its question q102 waited under YOUR
+    TO-DOS; it stayed there, and Enter on it typed a stale "is here for your
+    question" into the working session (2026-11-25 18:22)."""
+    def setUp(self):
+        store.update_state(lambda st: (st.__setitem__("asks", {}), st.__setitem__("pending", {})))
+        self.rec = asks.put(SESS, [{"question": "Merge now?", "options": [{"label": "a"}, {"label": "b"}]},
+                                   {"question": "Which language?", "options": [{"label": "sl"}, {"label": "en"}]}])
+
+    def prompt(self, text, own=SESS):
+        with mock.patch.object(pending, "own_session", return_value=own):
+            return pending.on_prompt({"session_id": "sid", "prompt": text})
+
+    def test_typing_takes_the_question_out_of_the_queue(self):
+        text = self.prompt("merge it, and write in Slovenian")
+        self.assertIsNone(asks.get("sid"))
+        self.assertIn("AskUserQuestion", text)
+        self.assertIn("Merge now?", text)
+        self.assertIn("Which language?", text)
+        self.assertIn("--away", text)  # when the user said they are leaving
+        self.assertIn("typed", asks.gone("sid")["why"])
+        sessions = [{"key": "sid", **row()}]
+        self.assertEqual(q.classify(sessions, store.load_state(), dt.datetime.now(), CFG)["todo"], [])
+
+    def test_with_a_wait_both_are_said(self):
+        store.update_state(lambda st: st.__setitem__("pending", {"sid": {"pid": 7, "until": 9, "note": "release"}}))
+        text = self.prompt("ok")
+        self.assertIn("wait", text)
+        self.assertIn("Merge now?", text)
+        self.assertIsNone(asks.get("sid"))
+
+    def test_not_typed_by_the_user_it_stays(self):
+        self.assertIsNone(self.prompt("[claude-focus wake-up] x"))
+        self.assertIsNone(self.prompt("<task-notification> done"))
+        self.assertIsNotNone(asks.get("sid"))
+
+    def test_a_duplicate_window_leaves_it(self):
+        self.assertIsNone(self.prompt("hi", own=dict(SESS, pid=8)))
+        self.assertIsNotNone(asks.get("sid"))
 
 
 class ParkedTest(unittest.TestCase):
