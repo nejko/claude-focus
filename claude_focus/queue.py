@@ -2,6 +2,8 @@
 and compute the effective priority. No I/O here, so tests can drive it."""
 import datetime as dt
 
+from . import wakefail
+
 UNSCORED_PRIORITY = 50
 # A score came about 17 s after a turn ended (state.json on 2026-10-22), 15 s
 # of it the wait for a stable status, which is 4 s with jev since 2026-10-24
@@ -229,6 +231,21 @@ def classify(sessions, state, now, cfg):
             item["base"] = max(base, WOKE_MIN_PRIORITY)
             item["eff"], item["waited_h"] = max(eff, item["base"]), waited
             out["need"].append(item)
+            continue
+        # A wake-up whose turn ended with an API error (wakefail.py): under
+        # PENDING while it is sent again, under NEED YOU when that gave up.
+        failed = wakefail.applies(woke, stamp)
+        if failed:
+            item["woke_failed"] = failed
+            if failed.get("gave_up"):
+                eff, base, waited = effective(s, e, now, cfg)
+                item["base"] = max(base, WOKE_MIN_PRIORITY)
+                item["eff"], item["waited_h"], item["why"] = max(eff, item["base"]), waited, failed["why"]
+                out["need"].append(item)
+            else:
+                item["wake"] = failed.get("next") or now_ms
+                item["why"] = wakefail.pending_why(failed)
+                out["pending"].append(item)
             continue
         sc = item["fresh"]
         # An open question or permission prompt always needs the user, whatever

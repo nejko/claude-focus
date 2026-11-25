@@ -461,6 +461,24 @@ Safety rules of the waker:
 - A check's output is not put into the wake-up message (it can carry text
   from outside, such as an e-mail). `"wake_check_output": true` turns it on.
 
+A wake-up can also fail after it was typed: Claude Code gives up on a
+request (an overloaded API, a lost network) and ends the turn with an API
+error before the model has read the message. The wake-up has used up the
+wait, so nothing would wake the session again. When the turn after a
+wake-up ends that way, claude-focus types the wake-up again, with a note
+that says why, after 1, 2, 5, 10, 10 and 10 minutes (at most six times, and
+not later than an hour after the first failure). Meanwhile the session
+waits under PENDING (`re-send`) and is not put to sleep. A refused key, a
+used-up limit or any other error that a retry does not fix, and the last
+failed try, put it under NEED YOU with the reason (`WAKE-UP wake-up failed 7
+times in 50 min: API Error 529 Overloaded`). A turn that ended with an API
+error after the model had worked is not sent again; like any session whose
+last turn ended with an API error, it goes under NEED YOU (`Its turn ended
+with an API error`), whatever its screen shows, and no scorer call is made
+for it. Claude Code itself retries for a while first (with
+`CLAUDE_CODE_RETRY_WATCHDOG=1`, up to an hour per request); the session is
+busy all that time, and claude-focus never types into it then.
+
 ### Questions that do not block
 
 An open AskUserQuestion dialog blocks its session until you answer: the

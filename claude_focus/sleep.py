@@ -27,6 +27,7 @@ import shlex
 import time
 
 from . import sessions as sessions_mod
+from . import wakefail
 
 SECTIONS = ("pending", "free")  # where a session may fall asleep (config "sleep_sections")
 EXIT_GRACE_MS = 30_000    # a session that still runs this long after /exit did not end
@@ -279,4 +280,7 @@ def why_awake(s, item, state, cfg, now_ms, user_in=False, has_pane=True):
     woke = e.get("woke")
     if woke and not woke.get("delivered") and woke.get("stamp") == s["statusSince"]:
         return "a wake-up waits for it"
+    failed = wakefail.applies(woke, s["statusSince"])
+    if failed:  # its process must be there for the re-send (2026-11-25: it slept, 4 hours lost)
+        return "its wake-up failed: it needs you" if failed.get("gave_up") else "its wake-up is sent again"
     return None

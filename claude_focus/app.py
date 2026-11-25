@@ -18,7 +18,7 @@ from . import __version__, asks, history, restore, scorer, sessions as sessions_
 from . import themes, update, watch
 from . import health
 from . import sleep as sleeping
-from . import tabname
+from . import tabname, wakefail
 from .look import B, R, bg, fg, fit, mix, width
 from .screen import EMPTY, OTHER
 from .terminal import shell_name, start_command
@@ -354,6 +354,7 @@ class App:
             await self._auto_update(state)
             self._take_rescore_requests(state)
             await self.retry_wakeups(state)
+            await self.wake_failures(store.load_state())
             if self.bridge.restores:
                 await self._snapshot_tick(state)
         self.view = q.classify(self.sessions, state, dt.datetime.now(), self.cfg)
@@ -615,9 +616,13 @@ class App:
                     pane = self.pane_of(s)
                     if pane:
                         screen = await self.bridge.screen_text(pane)
-                    last = await loop.run_in_executor(
-                        None, sessions_mod.last_assistant_text, s["cwd"], s["sessionId"])
-                    result = await scorer.score(s, screen, last, self.cfg)
+                    ended = await loop.run_in_executor(None, wakefail.tail, s["cwd"], s["sessionId"])
+                    if ended:  # the turn ended with an API error: it needs the user, whatever the screen says
+                        result = wakefail.score(s, ended, time.time() * 1000)
+                    else:
+                        last = await loop.run_in_executor(
+                            None, sessions_mod.last_assistant_text, s["cwd"], s["sessionId"])
+                        result = await scorer.score(s, screen, last, self.cfg)
             if result is None:
                 self.score_failed[key] = time.time()
             else:
@@ -644,7 +649,7 @@ class App:
         per session, so one that ignores it is not told again and again; never
         into a session the user is in, one that waits, or one marked done."""
         if not self.cfg["ask_nudge"] or s["status"] != "idle" or sc.get("kind") not in NUDGE_KINDS \
-                or q.nothing_needed(sc) or self._user_in(s):
+                or q.nothing_needed(sc) or sc.get("api_error") or self._user_in(s):
             return
         state = store.load_state()
         e = state["sessions"].get(s["key"], {})
@@ -1320,6 +1325,62 @@ class App:
             store.log(f"wake {s.get('name')}: {wk.get('reason')}; message sent late "
                       f"(it could not be sent at {pend.fmt_ms(wk['at'])})")
             self.flash(f"Woke {s.get('name')} late: {wk.get('reason')}")
+
+    async def wake_failures(self, state):
+        """A wake-up whose turn ended with an API error before the model ran
+        (wakefail.py): read how the turn after each delivered wake-up ended,
+        and type the wake-up again when its pause is over. Never into a
+        working session: Claude Code can retry a request for up to an hour,
+        and the session is busy all that time."""
+        now_ms = time.time() * 1000
+        loop = asyncio.get_event_loop()
+        for s in self.sessions:
+            if s.get("asleep") or not s.get("pid"):
+                continue
+            key, stamp = s["key"], s["statusSince"]
+            e = state["sessions"].get(key, {})
+            wk = e.get("woke")
+            if not wk:
+                continue
+            if wakefail.to_examine(wk, s):
+                t = await loop.run_in_executor(None, wakefail.tail, s["cwd"], s["sessionId"])
+                failed, line, settled = wakefail.decide(wk.get("failed"), t, stamp, now_ms)
+
+                def fn(st, key=key, failed=failed, settled=settled, stamp=stamp):
+                    rec = st["sessions"].get(key, {}).get("woke")
+                    if rec:
+                        rec["checked"] = stamp
+                        rec["settled"] = settled
+                        if failed:
+                            rec["failed"] = failed
+                        else:
+                            rec.pop("failed", None)
+                store.update_state(fn)
+                if line:
+                    store.log(f"wake {s.get('name')}: {line}")
+                if failed and failed.get("gave_up"):
+                    self.flash(f"{s.get('name')}: {failed['why']}", 12)
+                continue
+            failed = wakefail.applies(wk, stamp)
+            if (not failed or failed.get("gave_up") or not failed.get("next") or now_ms < failed["next"]
+                    or s["status"] not in q.AT_PROMPT or e.get("dismissed_stamp") == stamp or self._user_in(s)):
+                continue
+            pane = self.pane_of(s)
+            if not pane or await self._readable(s, pane) != EMPTY:
+                continue  # a draft or an unread screen: the next poll tries again
+            ok, _ = await self.bridge.send_prompt(pane, wakefail.message(wk, failed))
+            if not ok:
+                continue
+            sent = int(time.time() * 1000)
+
+            def put(st, key=key, sent=sent):
+                rec = st["sessions"].get(key, {}).get("woke")
+                if rec and rec.get("failed"):
+                    rec["failed"].update(tries=rec["failed"]["tries"] + 1, next=None, sent_at=sent)
+                    rec["sent_at"] = sent
+            store.update_state(put)
+            store.log(f"wake {s.get('name')}: sent again after the API error "
+                      f"(try {failed['tries'] + 1} of {wakefail.MAX_TRIES})")
 
     # ---- selection and actions -------------------------------------------
 
@@ -2049,6 +2110,8 @@ class App:
             if item.get("woke"):
                 wk = item["woke"]
                 tags.append(f"{alert}{B}WAKE-UP{R}{alert} {wk['reason']}, not sent: {wk['why_not']}{R}")
+            if item.get("woke_failed"):
+                tags.append(f"{alert}{B}WAKE-UP{R}{alert} {item['woke_failed']['why']}{R}")
             if s["status"] == "waiting":  # an open dialog: the session can do nothing until it is answered
                 tags.append(f"{dim}◆ dialog open {since}{R}")
             if sc.get("deadline"):
@@ -2077,7 +2140,8 @@ class App:
             lead = f"{fg(acc)}{fmt_when(item['wake'])}{R}"
             age = f"in {fmt_wait(left / 3.6e6)}" if left > 60000 else "now"
             snoozed = e.get("snooze_stamp") == s["statusSince"] and (e.get("snooze_until") or 0) > now_ms
-            kind = "snoozed" if snoozed else "check" if p and p.get("check") else "wait" if p else "later"
+            kind = ("snoozed" if snoozed else "re-send" if item.get("woke_failed") else "check" if p and p.get("check")
+                    else "wait" if p else "later")
             text = item.get("why", "")
             if item.get("task_later"):  # pending --needs-from: the user's task comes at its time
                 at, task = item["task_later"]
