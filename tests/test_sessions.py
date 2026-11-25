@@ -138,6 +138,65 @@ class TurnHasUserMessageTest(unittest.TestCase):
         self.assertFalse(self.has([self.END, {"type": "user", "message": {"content": "<command-name>/exit"}}]))
 
 
+class DesktopTurnEndTest(unittest.TestCase):
+    """A session in Claude Desktop writes no turn_duration; the summary of the
+    Stop hooks ends each of its turns. Entry shapes as Claude Code 2.1.330 in
+    Claude Desktop 6.28899 wrote them on a Windows 11 test PC (2026-11-25)."""
+
+    def at(self, minute, entrypoint="claude-desktop", **fields):
+        return dict(fields, timestamp=f"2026-11-25T13:{minute:02d}:00.000Z", entrypoint=entrypoint)
+
+    def ms(self, minute):
+        import datetime as dt
+        return dt.datetime(2026, 11, 25, 13, minute, tzinfo=dt.timezone.utc).timestamp() * 1000
+
+    def prompt(self, minute, text, kind, entrypoint="claude-desktop"):
+        return self.at(minute, entrypoint, type="user", origin={"kind": kind}, message={"content": text})
+
+    def answer(self, minute, entrypoint="claude-desktop"):
+        return self.at(minute, entrypoint, type="assistant", message={"content": [{"type": "text", "text": "ok"}]})
+
+    def stop_hooks(self, minute, entrypoint="claude-desktop"):
+        return self.at(minute, entrypoint, type="system", subtype="stop_hook_summary", hookCount=2,
+                       hookInfos=[{"command": "callback"}, {"command": "callback"}], preventedContinuation=False)
+
+    def run_on(self, *entries):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(json.dumps(e) for e in entries))
+        with mock.patch.object(sessions, "transcript_path", return_value=f.name):
+            return (sessions.last_user_answer("/x", "id"), sessions.typed_in_turn_ms("/x", "id"),
+                    sessions.turn_has_user_message("/x", "id"))
+
+    def test_a_turn_that_the_mod_started_does_not_answer_her_message(self):
+        # A wake-up that the mod submits: before the fix, her message of minute 1
+        # counted as the one this turn answers, so a wait set again after a wake-up
+        # got the to-do "Read its answer to your message", and `claude-focus ask`
+        # refused for 15 minutes after she typed.
+        wake = "The focus-queue plugin sent a message: [claude-focus wake-up] The time you set has come."
+        answer, typed, running = self.run_on(self.prompt(1, "check it every ten minutes", "human"),
+                                             self.answer(2), self.stop_hooks(2), self.prompt(9, wake, "plugin"))
+        self.assertEqual(answer, self.ms(2))
+        self.assertIsNone(typed)
+        self.assertFalse(running)
+
+    def test_her_own_turn(self):
+        answer, typed, running = self.run_on(self.stop_hooks(0), self.prompt(1, "naredi to", "human"),
+                                             self.answer(2))
+        self.assertEqual(answer, "running")
+        self.assertEqual(typed, self.ms(1))
+        self.assertTrue(running)
+
+    def test_in_the_terminal_only_turn_duration_ends_a_turn(self):
+        # There a Stop hook that makes Claude go on writes its summary inside the turn.
+        answer, typed, running = self.run_on(self.prompt(1, "naredi to", "human", "cli"), self.stop_hooks(2, "cli"),
+                                             self.answer(3, "cli"))
+        self.assertEqual((answer, typed, running), ("running", self.ms(1), True))
+        end = self.at(4, "cli", type="system", subtype="turn_duration")
+        answer, typed, running = self.run_on(self.prompt(1, "naredi to", "human", "cli"), self.stop_hooks(2, "cli"),
+                                             self.answer(3, "cli"), self.stop_hooks(4, "cli"), end)
+        self.assertEqual((answer, typed, running), (self.ms(4), None, False))
+
+
 class ListSessionsTest(unittest.TestCase):
     def test_headless_runs_are_skipped(self):
         rows = [{"pid": 1, "sessionId": "a", "status": "busy", "entrypoint": "cli", "statusUpdatedAt": 1},

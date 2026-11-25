@@ -359,7 +359,9 @@ class ModWakeTest(unittest.TestCase):
         beat("d")
         s = row("d", status="waiting")
         asyncio.run(self.app.fire(s, {"until": STAMP, "note": "the reply"}, "time"))
-        self.assertFalse(store.load_state()["sessions"]["d"]["woke"]["delivered"])
+        woke = store.load_state()["sessions"]["d"]["woke"]
+        # A Windows test, 2026-11-25: the reason said that the mod does not run there, while it did
+        self.assertEqual((woke["delivered"], woke["why_not"]), (False, "the session waits on a question"))
         self.assertIsNone(inbox("d"))
 
     def test_a_late_wake_up_goes_once_the_mod_runs(self):

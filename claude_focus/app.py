@@ -957,9 +957,9 @@ class App:
             ok, why = await self._wake_background(s, msg)
         elif not pane and desktop.hosted(s) and s["status"] in q.AT_PROMPT:
             ok, why = desktop.send(s["sessionId"], msg)  # through the claude-focus mod, if it runs there
-        elif not pane:
+        elif not pane and not desktop.hosted(s):
             ok, why = False, self.no_pane(s)
-        elif s["status"] not in q.AT_PROMPT:
+        elif s["status"] not in q.AT_PROMPT:  # also a session in Claude Desktop: no pane, but the mod may run
             ok, why = False, ("the session waits on a question" if s["status"] == "waiting"
                               else f"the session is not at its prompt (status {s['status']})")
         else:

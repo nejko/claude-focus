@@ -223,17 +223,30 @@ def _typed_by_user(e):
     return not text.lstrip().startswith(("<", "[Request interrupted"))  # no origin field
 
 
-TURN_END = b"turn_duration"  # a quick test before the JSON parse of a line
+TURN_ENDS = (b"turn_duration", b"stop_hook_summary")  # quick tests before the JSON parse of a line
 CLOCK_SLACK_MS = 60_000  # transcript entries are not always in strict time order
 LOOK_BACK = 16 << 20  # bytes: how far back last_user_answer looks for their message
 
 
 def _is_turn_end(line):
+    """A transcript line that ends a turn. The terminal (entrypoint "cli")
+    writes a turn_duration entry at the end of each turn. A session in Claude
+    Desktop writes none: there the summary of the Stop hooks ends a turn
+    (Desktop runs two hooks of its own at the end of every turn; seen on
+    Windows with Claude Desktop 6.28899 and its Claude Code 2.1.330,
+    2026-11-25). In the terminal that summary comes just before
+    turn_duration, and also inside a turn when a Stop hook makes Claude go
+    on, so there only turn_duration counts."""
+    if not any(mark in line for mark in TURN_ENDS):
+        return False
     try:
         e = json.loads(line)
     except ValueError:
         return False
-    return e.get("type") == "system" and e.get("subtype") == "turn_duration" and not e.get("isSidechain")
+    if e.get("type") != "system" or e.get("isSidechain"):
+        return False
+    kind = e.get("subtype")
+    return kind == "turn_duration" or (kind == "stop_hook_summary" and e.get("entrypoint") != "cli")
 
 
 def _ms(e):
@@ -260,11 +273,10 @@ def _lines_back(path, chunk=1 << 20):
 
 
 def current_turn(path, chunk=1 << 20):
-    """The transcript lines (bytes) after the last turn end, which Claude
-    Code marks with a turn_duration entry."""
+    """The transcript lines (bytes) after the last turn end (_is_turn_end)."""
     after = []
     for line in _lines_back(path, chunk):
-        if TURN_END in line and _is_turn_end(line):
+        if _is_turn_end(line):
             break
         after.append(line)
     return after[::-1]
@@ -284,7 +296,7 @@ def last_user_answer(cwd, session_id):
             read += len(line) + 1
             if read > LOOK_BACK:
                 return None
-            if TURN_END in line and _is_turn_end(line):
+            if _is_turn_end(line):
                 end = _ms(json.loads(line)) or 0  # the turn end nearest after their message
             elif b'"user"' in line:
                 try:
@@ -312,7 +324,7 @@ def typed_in_turn_ms(cwd, session_id):
             read += len(line) + 1
             if read > LOOK_BACK:
                 return None
-            if TURN_END in line and _is_turn_end(line):
+            if _is_turn_end(line):
                 return None
             if b'"user"' in line:
                 try:
