@@ -50,7 +50,7 @@ class IndexTest(unittest.TestCase):
         self.write(TRANSCRIPT)
 
     def write(self, entries, mode="w"):
-        with open(self.path, mode) as f:
+        with open(self.path, mode, encoding="utf-8") as f:
             for e in entries:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
 

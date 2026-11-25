@@ -104,7 +104,8 @@ class AskTest(unittest.TestCase):
 
 class QueueTest(unittest.TestCase):
     def classify(self, state, *rows):
-        return q.classify(list(rows), state, dt.datetime.fromtimestamp(5000), CFG)
+        # Not near 1970: on Windows, timestamp() of a naive time in its first day fails (OSError 22).
+        return q.classify(list(rows), state, dt.datetime.fromtimestamp(200_000), CFG)
 
     def rec(self, sid="sid", at=1000, costly=None):
         return {"id": "q1", "pid": 7, "questions": [{"question": f"Q of {sid}?", "options": []}],
