@@ -881,7 +881,7 @@ terminal window.
 
 The mod (the folder `claude_focus/mod` in the package) is a Claude Code
 plugin, `focus-queue`, that shows the queue inside every session: a pane
-that `/claude-focus` opens, with a button per session that goes there, and a line above the
+that `/claude-focus` opens, with a card per session that goes there on a click, and a line above the
 prompt when another session needs you more. It works in Claude Desktop's
 Code tab and in a terminal. It also writes a heartbeat,
 `~/.claude-focus/mod/<session id>.json`, and submits the text of

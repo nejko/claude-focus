@@ -19,19 +19,24 @@ command.
   session's name as Claude Desktop's sidebar shows it, how long it has waited,
   and two small buttons: ✓ (done) and +1 h (snooze for an hour). Under it, the
   request, on up to two lines; then what kind of request it is, an open dialog,
-  a wake-up that could not be sent, "this session", and the button "Go →".
-  A card that needs you most has a border in the accent colour.
+  a wake-up that could not be sent, and "this session". A card that needs you
+  most has a border in the accent colour.
 - YOUR TO-DOS: a card each, as above, without the bar and without +1 h; its
   caption says what the session waits for meanwhile.
 - PENDING: one line each: when it wakes (the time today, else the day), the
   name, which goes there, and what it waits for.
 - WORKING and FREE: one line with their counts and names.
 
-"Go →" and a pending session's name run `claude-focus go <session>`; ✓ and
-+1 h run `claude-focus done` and `snooze <session> +1h`. What the command
-prints shows for a few seconds. The buttons always show: hiding them until
-the pointer is over a card is not possible in Claude Desktop 6.28899, which
-does not apply a Box's `hover`.
+In the desktop app a click anywhere on a card, but on ✓ and +1 h, goes to
+its session (`claude-focus go <session>`), and the card is tinted while the
+pointer is over it: the card's body is a `Client` (hooks/card.tsx) that
+posts `{ go: <session> }` to the plugin. Where a pane draws no `Client` (VS
+Code, the phone) and on the terminal, whose pane is used with the keys, each
+card ends in a button "Go →" instead. A pending session's name goes there
+too. ✓ and +1 h run `claude-focus done` and `snooze <session> +1h`. What the
+command prints shows for a few seconds. The buttons always show: hiding them
+until the pointer is over a card is not possible in Claude Desktop 6.28899,
+which does not apply a Box's `hover`.
 
 Type `/claude-focus` (or `/queue`) to open the pane. (`/focus` is a command of
 Claude Code's own.) Where a pane opens beside the conversation (the desktop

@@ -383,13 +383,24 @@ const drawing = (
   self: Self,
   e: { surface: string; props: { bodyColumns: number } },
   ui: Ui,
+  clients = e.surface === 'desktop',
 ): Draw => ({
   ui,
   t: self.t,
   surface: e.surface,
   columns: e.props.bodyColumns,
   press: (verb: Verb, session: string) => void act($, self, verb, session),
+  clients,
 })
+
+/** The session a card's body (card.tsx) asks to go to: `{ go: <id> }`, for a
+ *  session the pane shows in a card, else null. The post comes from code
+ *  that runs where the pane draws, so it is checked before anything runs. */
+const goal = (data: unknown, q: Queue): string | null => {
+  const go = typeof data === 'object' && data !== null ? (data as { go?: unknown }).go : undefined
+
+  return typeof go === 'string' && isId(go) && [...q.need, ...q.todo].some(row => row.session === go) ? go : null
+}
 
 export const register: Register = (on, options) => {
   const self: Self = {
@@ -448,6 +459,24 @@ export const register: Register = (on, options) => {
     const q = await read($, queue)
 
     return e.props.placement === 'widget' ? glance(d, q) : pane(d, q)
+  }).catch(async ($, e) => {
+    // A surface that refuses a card's `Client` (an older desktop app) gets
+    // the cards that end in a button "Go →".
+    const d = drawing($, self, e, $.ui.resolve(e) as Ui, false)
+    const q = await read($, queue)
+
+    return e.props.placement === 'widget' ? glance(d, q) : pane(d, q)
+  })
+
+  // A click on a card's body (card.tsx) goes to its session, as "Go →" does.
+  on('ui.message', async ($, e) => {
+    const session = goal(e.data, await read($, queue))
+
+    if (session !== null) {
+      void act($, self, 'go', session)
+    }
+
+    return {}
   })
 
   // The row above the prompt: shown while another session needs the user

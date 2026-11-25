@@ -5,11 +5,16 @@
 // request is the line that matters most, the name comes second, what kind of
 // row it is and how long it has waited are a dim caption; the priority is a
 // bar, not a number, grey but for an accent where it is high or a dialog is
-// open. A card's quiet actions sit at the end of its first line, ✓ for done
-// and +1 h for snooze, and its last line ends in the button that goes there.
-// The actions are not hidden until the pointer comes: Claude Desktop 6.28899
-// does not apply a Box's `hover`, so a reveal would hide them for good (seen
-// 2026-11-25); a card only lights under the pointer where a surface does.
+// open. A card's quiet actions sit at its right edge, ✓ for done and +1 h for
+// snooze, as Buttons of their own. They are not hidden until the pointer
+// comes: Claude Desktop 6.28899 does not apply a Box's `hover`, so a reveal
+// would hide them for good (seen 2026-11-25).
+//
+// On the desktop app the rest of a card is a `Client` (card.tsx): a click
+// anywhere on it goes to the session, and the pointer over it tints it.
+// Elsewhere the card draws its parts itself and ends in a button "Go →": a
+// phone and VS Code draw no `Client`, and on the terminal the pane is used
+// with the keys, which reach a Button (Tab, Enter) but never a `Client`.
 //
 // The desktop app draws a Button's Text children at the button's own size
 // and weight, on one line, so the name (bold) and the request (two lines) are
@@ -27,9 +32,10 @@ import type { Texts } from './text'
 export type Verb = 'go' | 'done' | 'snooze'
 
 /** The elements the drawings use: every surface has the first three, all but
- *  the terminal an `Svg`. */
+ *  the terminal an `Svg`, the terminal and the desktop app a `Client`. */
 export type Ui = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'> & {
   Svg?: Elements['desktop']['Svg']
+  Client?: Elements['desktop']['Client']
 }
 
 /** What a drawing needs besides the queue. */
@@ -41,6 +47,9 @@ export type Draw = {
   /** The width of the body, in character cells. */
   columns: number
   press: (verb: Verb, session: string) => void
+  /** Draw a card's body as a `Client` (card.tsx): on the desktop app, unless
+   *  it refused one (the hooks module then draws again without). */
+  clients: boolean
 }
 
 const HIGH = 70 // a priority this high, or an open dialog, gets the accent
@@ -53,6 +62,7 @@ const BORDER = 'rgba(128, 128, 128, 0.35)' // a plain card's edge, on the surfac
 const BAR = { width: 40, height: 6 } // CSS pixels
 const CELLS = 5 // the terminal's bar
 const TIME = 10 // cells of PENDING's time column
+const ACTIONS = 13 // cells a card keeps beside its body (a Client) for ✓, +1 h and the edge
 
 /** Where the pointer can rest on a card, so it can light. */
 const hasHover = (d: Draw) => d.surface === 'desktop' || d.surface === 'vscode'
@@ -165,17 +175,70 @@ const todoNotes = (d: Draw, q: Queue, row: TodoRow) => [
 const NEED_VERBS = ['done', 'snooze'] as const
 const TODO_VERBS = ['done'] as const
 
-/** A card: bar (NEED YOU), name, waiting time and the quiet actions; the
- *  request on up to two lines; the caption, with the button that goes there.
- *  A keyed Box, so it lights under the pointer where the surface does that. */
-const card = (d: Draw, session: string, lead: RenderElement | null, name: string, waited: string, text: string,
-  caption: RenderElement | false, verbs: readonly Action[], accent: boolean) => {
+/** What a card shows, for either way of drawing it. */
+type Item = {
+  session: string
+  name: string
+  waited: string
+  text: string
+  notes: readonly string[]
+  /** A wake-up that was not sent, or null. */
+  warning: string | null
+  /** NEED YOU: its priority (null: none given); YOUR TO-DOS: undefined, no bar. */
+  priority?: number | null
+  accent: boolean
+  verbs: readonly Action[]
+}
+
+/** A card. On the desktop app: its body a `Client` (card.tsx) that goes
+ *  there on a click, the quiet actions at its right edge. Elsewhere: bar,
+ *  name, waiting time and the quiet actions; the request on up to two lines;
+ *  the caption, with the button that goes there. A keyed Box, so it lights
+ *  under the pointer where the surface does that. */
+const card = (d: Draw, item: Item) => {
   const { ui, t } = d
-  const shown = text === '' ? name : text
+  const { session, name, waited, verbs, accent } = item
+  const shown = item.text === '' ? name : item.text
+  const frame = {
+    key: `row:${session}`,
+    borderStyle: 'round',
+    borderColor: edge(d, accent),
+    ...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {}),
+  } as const
+  const { Client } = ui
+
+  if (d.clients && Client !== undefined) {
+    const notes = item.notes.filter(note => note !== '').join(' · ')
+
+    // The body's width is set: a Client is as wide as what it draws, and
+    // would push the actions out of the card.
+    return (
+      <ui.Box {...frame} flexDirection="row" alignItems="flex-start">
+        <Client
+          key={`card:${session}`}
+          module="./card.tsx"
+          width={Math.max(12, d.columns - ACTIONS)}
+          props={{
+            session,
+            name,
+            waited,
+            text: shown,
+            notes,
+            warning: item.warning ?? '',
+            priority: item.priority === undefined ? null : Math.round(item.priority ?? 0),
+            isAccent: accent,
+          }}
+        />
+        <ui.Box flexGrow={1} flexShrink={0} flexDirection="row" justifyContent="flex-end" paddingTop="xs" paddingRight="sm">
+          {quickActions(d, session, verbs)}
+        </ui.Box>
+      </ui.Box>
+    )
+  }
+  const lead = item.priority === undefined ? null : bar(d, item.priority, accent)
 
   return (
-    <ui.Box key={`row:${session}`} flexDirection="column" borderStyle="round" borderColor={edge(d, accent)}
-      paddingX="sm" paddingY="xs" rowGap="xs" {...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {})}>
+    <ui.Box {...frame} flexDirection="column" paddingX="sm" paddingY="xs" rowGap="xs">
       <ui.Box flexDirection="row" alignItems="center" columnGap={1}>
         {lead}
         <ui.Box {...SHRINK}>{nameText(d, name, d.columns - waited.length - 16)}</ui.Box>
@@ -193,7 +256,7 @@ const card = (d: Draw, session: string, lead: RenderElement | null, name: string
       </ui.Text>
       <ui.Box flexDirection="row" alignItems="center" columnGap={1}>
         <ui.Box flexGrow={1} flexShrink={1}>
-          {caption}
+          {meta(d, item.notes, item.warning)}
         </ui.Box>
         <ui.Button key={`go:${session}`} plain onPress={() => d.press('go', session)}>
           {`${t.goNow} →`}
@@ -267,10 +330,9 @@ export const pane = (d: Draw, q: Queue): RenderElement => {
     )
   }
   const need = q.need.map(row =>
-    card(d, row.session, bar(d, row.priority, isAccent(row)), row.name, row.waited, row.text,
-      meta(d, needNotes(d, q, row), wakeUpNote(d, row)), NEED_VERBS, isAccent(row)))
+    card(d, { ...row, notes: needNotes(d, q, row), warning: wakeUpNote(d, row), accent: isAccent(row), verbs: NEED_VERBS }))
   const todo = q.todo.map(row =>
-    card(d, row.session, null, row.name, row.waited, row.text, meta(d, todoNotes(d, q, row)), TODO_VERBS, false))
+    card(d, { ...row, notes: todoNotes(d, q, row), warning: null, accent: false, verbs: TODO_VERBS }))
 
   return (
     <ui.Box flexDirection="column" rowGap="sm">

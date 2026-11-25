@@ -4,6 +4,7 @@
 
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import type { Mounted } from 'claude-code/testing'
 
 const PLUGIN = 'focus-queue'
 const ME = '11111111-1111-4111-8111-111111111111'
@@ -200,6 +201,33 @@ const elements = (node: unknown): Drawn[] => {
   return [element, ...(Array.isArray(element.children) ? element.children.flatMap(elements) : [])]
 }
 
+type Surface = (typeof SURFACES)[number]
+type PaneUi = Mounted<Surface, 'Pane'>
+
+/** Goes to a session as the person does: on the desktop app a click on its
+ *  card's body (a Client: the pointer goes down and comes up in it); on the
+ *  terminal the card's button "Go →". */
+const goTo = async (ui: PaneUi, surface: Surface, session: string) => {
+  if (surface === 'desktop') {
+    await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left', in: `card:${session}` })
+    await ui.pointer({ type: 'up', x: 3, y: 1, button: 'left', in: `card:${session}` })
+  } else {
+    await ui.press({ key: `go:${session}` })
+  }
+}
+
+/** A Text of a session's card, where the surface draws it: in the card's body
+ *  (a Client) on the desktop app, in the pane's own tree on the terminal. */
+const cardText = (ui: PaneUi, surface: Surface, session: string, text: string | RegExp) =>
+  ui.find({ type: 'Text', text, ...(surface === 'desktop' ? { in: `card:${session}` } : {}) })
+
+/** The Box that a card's body (a Client) draws as its priority bar's fill. */
+const fillOf = async (ui: PaneUi, session: string) =>
+  elements(await ui.drawn({ in: `card:${session}` })).find(
+    element => typeof element.props?.width === 'string' && String(element.props.width).endsWith('%') &&
+      element.props.width !== '100%',
+  )
+
 test('the pane draws every item as a card, on every surface', async ($, on) => {
   const { ran } = world(on, { [QUEUE]: queueFile() })
   await $.session.start(START)
@@ -208,19 +236,20 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface })
 
     await ui.drawn() // the surface takes the tree as it is
-    // The request is the main line; the card's last line ends in the button that goes there.
-    expect(await ui.find({ type: 'Text', text: 'Send the offer?' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Which domain?' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Review and send the draft' })).toBeDefined()
-    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('Go →')
+    // The request is the main line, the name second.
+    expect(await cardText(ui, surface, NOTES, 'Send the offer?')).toBeDefined()
+    expect(await cardText(ui, surface, ME, 'Which domain?')).toBeDefined()
+    expect(await cardText(ui, surface, OFFER, 'Review and send the draft')).toBeDefined()
+    expect(await cardText(ui, surface, ME, /^site/)).toBeDefined()
+    // A card goes to its session: a click on its body on the desktop app, "Go →" on the terminal.
     ran.length = 0
-    await ui.press({ key: `go:${ME}` })
-    await ui.press({ key: `go:${OFFER}` })
+    await goTo(ui, surface, ME)
+    await goTo(ui, surface, OFFER)
     expect(ran).toEqual([
       ['claude-focus', 'go', ME],
       ['claude-focus', 'go', OFFER],
     ])
-    expect(await ui.find({ type: 'Text', text: /^site/ })).toBeDefined() // the name, a Text of its own
+    expect((await ui.find({ key: `go:${ME}` }))?.text).toBe(surface === 'desktop' ? undefined : 'Go →')
     // Headings with their counts.
     expect((await ui.find({ type: 'Text', text: /^NEED YOU/ }))?.text).toBe('NEED YOU · 2')
     expect((await ui.find({ type: 'Text', text: /^YOUR TO-DOS/ }))?.text).toBe('YOUR TO-DOS · 1')
@@ -229,22 +258,25 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING 1: tests')
     expect(await ui.find({ key: `go:${TESTS}` })).toBeUndefined()
     // How long each has waited, what it is (dim), the dialog, the wake-up that was not sent.
-    expect(await ui.find({ type: 'Text', text: 'waits 2h' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'waits 20m' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /decision · dialog open/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /wake-up not sent: the deploy finished/ })).toBeDefined()
-    // The priority as a bar: a drawing where the surface has one; a to-do has none.
+    expect(await cardText(ui, surface, NOTES, 'waits 2h')).toBeDefined()
+    expect(await cardText(ui, surface, ME, 'waits 20m')).toBeDefined()
+    expect(await cardText(ui, surface, NOTES, /decision · dialog open/)).toBeDefined()
+    expect(await cardText(ui, surface, ME, /wake-up not sent: the deploy finished/)).toBeDefined()
+    // The priority as length: in a card's body a filled Box (the accent when high or a dialog
+    // is open), on the terminal five block characters; a to-do has none.
     if (surface === 'desktop') {
-      const bars = await ui.findAll({ type: 'Svg' })
-      expect(bars.map(found => found.props.alt)).toEqual(['priority 70', 'priority 55'])
-      expect(String(bars[0]?.props.source)).toContain('#d97757') // high and a dialog: the accent
-      expect(String(bars[1]?.props.source)).not.toContain('#d97757')
+      const high = await fillOf(ui, NOTES)
+      const low = await fillOf(ui, ME)
+      expect([high?.props?.width, high?.props?.backgroundColor]).toEqual(['70%', '#d97757'])
+      expect(low?.props?.width).toBe('55%')
+      expect(low?.props?.backgroundColor).not.toBe('#d97757')
+      expect(await fillOf(ui, OFFER)).toBeUndefined()
     } else {
       expect(await ui.find({ type: 'Text', text: '▰▰▰▱▱' })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: '▰▰▰▰▱' })).toBeDefined()
     }
-    // done and snooze show on every card, as two quiet buttons: never hidden until the
-    // pointer comes, which Claude Desktop 6.28899 does not apply.
+    // done and snooze: two quiet Buttons of the pane's own on every card, never hidden until
+    // the pointer comes, which Claude Desktop 6.28899 does not apply.
     const drawn = elements(await ui.drawn())
     expect(drawn.filter(element => element.props?.display === 'none')).toHaveLength(0)
     const done = drawn.find(element => element.props?.key === `done:${ME}`)
@@ -253,14 +285,82 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     expect((await ui.find({ key: `snooze:${ME}` }))?.text).toBe('+1h')
     expect(await ui.find({ key: `snooze:${OFFER}` })).toBeUndefined() // a to-do has no snooze
     expect(await ui.find({ key: `done:${REPORT}` })).toBeUndefined() // a pending row has no actions
-    // A card has a border, the accent where it matters; it lights under the pointer where the
-    // surface does that.
+    // A card has a border, the accent where it matters.
     const card = drawn.find(element => element.props?.key === `row:${NOTES}`)
     expect([card?.props?.borderStyle, card?.props?.borderColor]).toEqual(['round', 'claude'])
     expect(drawn.find(element => element.props?.key === `row:${ME}`)?.props?.borderColor).not.toBe('claude')
-    expect(card?.hover?.backgroundColor === undefined).toBe(surface === 'terminal')
     await ui.unmount()
   }
+})
+
+test('on the desktop app a click anywhere on a card goes to its session, and only that', async ($, on) => {
+  const { ran, toasts } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const card = { in: `card:${NOTES}` }
+
+  await ui.resize({ columns: 40, rows: 3, ...card })
+  // Down and up inside: the go command, and the toast of what it printed.
+  await ui.pointer({ type: 'down', x: 20, y: 1, button: 'left', ...card })
+  await ui.pointer({ type: 'up', x: 21, y: 1, button: 'left', ...card })
+  expect(ran).toEqual([['claude-focus', 'go', NOTES]])
+  expect(toasts).toEqual(['notes: opened in Claude Desktop'])
+  // Down inside and up outside, an up with no down, the right button: nothing.
+  ran.length = 0
+  await ui.pointer({ type: 'down', x: 5, y: 0, button: 'left', ...card })
+  await ui.pointer({ type: 'up', x: -3, y: 0, button: 'left', ...card })
+  await ui.pointer({ type: 'up', x: 5, y: 0, button: 'left', ...card })
+  await ui.pointer({ type: 'down', x: 5, y: 0, button: 'right', ...card })
+  await ui.pointer({ type: 'up', x: 5, y: 0, button: 'right', ...card })
+  expect(ran).toEqual([])
+  // ✓ is a Button of its own beside the body: it marks done and does not go.
+  await ui.press({ key: `done:${NOTES}` })
+  expect(ran).toEqual([['claude-focus', 'done', NOTES]])
+  await ui.unmount()
+})
+
+test('the pointer over the body of a card tints it, until it leaves', async ($, on) => {
+  world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const card = { in: `card:${ME}` }
+  const ground = async () => elements(await ui.drawn(card))[0]?.props?.backgroundColor
+
+  await ui.resize({ columns: 40, rows: 3, ...card })
+  expect(await ground()).toBeUndefined()
+  await ui.pointer({ type: 'enter', x: 4, y: 1, ...card })
+  await ui.pointer({ type: 'move', x: 6, y: 1, ...card })
+  expect(await ground()).toBeDefined()
+  await ui.pointer({ type: 'leave', x: 6, y: 1, ...card })
+  expect(await ground()).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a post that names no session of a card runs nothing', async ($, on) => {
+  const { ran } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  // A session in WORKING (no card), one the queue does not hold, not an id, not a string.
+  for (const data of [{ go: TESTS }, { go: '99999999-9999-4999-8999-999999999999' }, { go: '../x' }, { go: 7 }, 'go']) {
+    await ui.post(data, { in: `card:${NOTES}` })
+  }
+  expect(ran).toEqual([])
+  await ui.post({ go: OFFER }, { in: `card:${OFFER}` })
+  expect(ran).toEqual([['claude-focus', 'go', OFFER]])
+  await ui.unmount()
+})
+
+test('a surface that draws no Client keeps the button "Go →" on each card', async ($, on) => {
+  const { ran } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'vscode' })
+
+  expect((await ui.find({ key: `go:${ME}` }))?.text).toBe('Go →')
+  expect(await ui.find({ type: 'Text', text: 'Which domain?' })).toBeDefined()
+  await ui.press({ key: `go:${ME}` })
+  expect(ran).toEqual([['claude-focus', 'go', ME]])
+  await ui.unmount()
 })
 
 test('a pane with nothing in NEED YOU says so in one line', async ($, on) => {
@@ -272,7 +372,7 @@ test('a pane with nothing in NEED YOU says so in one line', async ($, on) => {
 
   expect(await ui.find({ type: 'Text', text: 'Nothing needs you now.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^NEED YOU/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'Review and send the draft' })).toBeDefined()
+  expect(await cardText(ui, 'desktop', OFFER, 'Review and send the draft')).toBeDefined()
   await ui.unmount()
 })
 
@@ -283,8 +383,8 @@ test('a session in Claude Desktop shows with the name its sidebar shows', async 
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  expect(await ui.find({ type: 'Text', text: /^Late check-out on Saturday/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^notes/ })).toBeUndefined()
+  expect(await cardText(ui, 'desktop', NOTES, /^Late check-out on Saturday/)).toBeDefined()
+  expect(await cardText(ui, 'desktop', NOTES, /^notes/)).toBeUndefined()
   await ui.unmount()
 })
 
@@ -310,7 +410,7 @@ test('a press runs the command for that session and toasts what it printed', asy
 
     ran.length = 0
     toasts.length = 0
-    await ui.press({ key: `go:${NOTES}` })
+    await goTo(ui, surface, NOTES)
     expect(ran).toEqual([['claude-focus', 'go', NOTES]])
     expect(toasts).toEqual(['notes: opened in Claude Desktop'])
 
@@ -334,7 +434,7 @@ test(
     await $.session.start(START)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-    await ui.press({ key: `go:${NOTES}` })
+    await goTo(ui, 'desktop', NOTES)
     expect(ran).toEqual([['/opt/my tools/focus', '--quiet', 'go', NOTES]])
     await ui.unmount()
   },
@@ -346,7 +446,7 @@ test('the default command is taken from the folder uv installs into, when it is 
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  await ui.press({ key: `go:${NOTES}` })
+  await goTo(ui, 'desktop', NOTES)
   expect(ran).toEqual([[installed, 'go', NOTES]])
   await ui.unmount()
 })
@@ -392,21 +492,21 @@ test('the rows go when the engine stops: at the second failed read, or when the 
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  expect(await ui.find({ key: `row:${NOTES}` })).toBeDefined()
   disk.delete(QUEUE)
   // One failed read can be the engine replacing the file: the rows stay.
   await clock.advance(TICK)
-  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  expect(await ui.find({ key: `row:${NOTES}` })).toBeDefined()
   await clock.advance(TICK)
-  expect(await ui.find({ key: `go:${NOTES}` })).toBeUndefined()
+  expect(await ui.find({ key: `row:${NOTES}` })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'claude-focus is not running' })).toBeDefined()
 
   // The file is back, then nobody writes it for more than two minutes.
   disk.set(QUEUE, queueFile(NOTES, NOW))
   await clock.advance(TICK)
-  expect(await ui.find({ key: `go:${NOTES}` })).toBeDefined()
+  expect(await ui.find({ key: `row:${NOTES}` })).toBeDefined()
   await clock.advance(120_000)
-  expect(await ui.find({ key: `go:${NOTES}` })).toBeUndefined()
+  expect(await ui.find({ key: `row:${NOTES}` })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /The queue file is old/ })).toBeDefined()
   await ui.unmount()
 })
@@ -584,15 +684,12 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
     expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('✓')
     expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('+1 h')
     // The kinds are words too; the English pane shows their codes (the card test).
-    expect(await ui.find({ type: 'Text', text: /odločitev · odprt dialog/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /odprt dialog · ta seja|bujenje ni poslano/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'tvoja naloga · čaka na: a reply to the mail' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'čaka 2 h' })).toBeDefined()
-    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('Pojdi →')
-    expect(await ui.find({ type: 'Text', text: 'čaka 20 min' })).toBeDefined()
-    if (surface === 'desktop') {
-      expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('prioriteta 70')
-    }
+    expect(await cardText(ui, surface, NOTES, /odločitev · odprt dialog/)).toBeDefined()
+    expect(await cardText(ui, surface, ME, /bujenje ni poslano/)).toBeDefined()
+    expect(await cardText(ui, surface, OFFER, 'tvoja naloga · čaka na: a reply to the mail')).toBeDefined()
+    expect(await cardText(ui, surface, NOTES, 'čaka 2 h')).toBeDefined()
+    expect(await cardText(ui, surface, ME, 'čaka 20 min')).toBeDefined()
+    expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe(surface === 'desktop' ? undefined : 'Pojdi →')
     await ui.unmount()
 
     const band = await $.ui.mount({ ...BAND, surface })
@@ -600,6 +697,9 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
       'claude-focus · čakajo nate: 2 · naslednja: notes: Send the offer?',
     )
     expect((await band.find({ key: 'next' }))?.text).toBe('pojdi')
+    if (surface === 'desktop') {
+      expect((await band.find({ type: 'Svg' }))?.props.alt).toBe('prioriteta 70')
+    }
     await band.unmount()
   }
 })
@@ -729,7 +829,7 @@ test('on Windows the files are under USERPROFILE, with backslashes, and move run
   expect(JSON.parse(disk.get(`${home}\\.claude-focus\\mod\\${ME}.json`) ?? '').session).toBe(ME)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe('Go →')
+  expect((await ui.find({ key: `card:${NOTES}` }))?.type).toBe('Client')
   await ui.unmount()
 })
 
