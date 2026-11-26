@@ -88,6 +88,24 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["sure"])
         self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["unsure"])
 
+    def test_an_unsure_score_of_a_shell_session_keeps_it_working(self):
+        # 2026-11-26: a session waited for its build with its shells running; jev
+        # said "action", level 3 at 62 %, confidence 0.24, and the line read
+        # "nothing on you; wait for the build". It sat under NEED YOU.
+        unsure, sure, claude = (sess(n, status="shell") for n in ("unsure", "sure", "claude"))
+        jev = dict(kind="action", level=3, level_p=0.62)
+        v = self.classify([unsure, sure, claude], {
+            "unsure": {"score": dict(score(unsure["statusSince"], 53, **jev), confidence=0.24)},
+            "sure": {"score": dict(score(sure["statusSince"], 53, **jev), confidence=0.4)},
+            "claude": {"score": score(claude["statusSince"], 53, kind="action")},  # the claude scorer: no confidence
+        })
+        self.assertEqual(sorted(i["s"]["sessionId"] for i in v["need"]), ["claude", "sure"])
+        self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["unsure"])
+        # An idle session (its shells ended) needs the user, however unsure the score.
+        idle = sess("idle", status="idle")
+        v = self.classify([idle], {"idle": {"score": dict(score(idle["statusSince"], 53, **jev), confidence=0.24)}})
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["idle"])
+
     def test_a_report_leaves_need_you_once_the_user_has_seen_it(self):
         # 2026-10-22: Nejc read a session's answer, and it stayed under NEED YOU.
         # A report needs nothing more once seen; an action does: seeing is not doing.

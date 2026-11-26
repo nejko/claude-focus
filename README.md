@@ -216,7 +216,8 @@ The sections, top to bottom:
 - WORKING: the session is busy, or its background shells still run and it
   only waits for them: when they end, it continues by itself. The scorer
   reads such a turn too, and it moves to NEED YOU when it asks you for
-  something. A session that has just answered waits here too, as
+  something and jev is sure enough of that (confidence 0.4 or more; an
+  unsure one stays here until its shells end). A session that has just answered waits here too, as
   `scoring`, until its score comes (with jev about 6 seconds, with the
   Claude scorer about 20); if the score takes
   longer than 2 minutes, it goes to NEED YOU unscored.

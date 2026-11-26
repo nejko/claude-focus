@@ -80,6 +80,7 @@ def next_event_ms(p, now_ms):
 
 
 NOTHING_P = 0.5  # "nothing needed" as jev's main answer, with at least this share
+SHELL_CONFIDENCE = 0.4  # a shell session needs the user only when jev is at least this sure
 
 
 def nothing_needed(sc):
@@ -114,10 +115,16 @@ def shell_asks_user(state, s, e, sc):
     and did not say that nothing is needed, and the user has not marked it
     done or seen its report (then it is working again: the shells wake it
     when they end). Its own work goes on, so it needs the user only when the
-    scorer's main answer is not "nothing needed", however unsure: jev said
-    level 0 at 43 % with the kind "action", and the line read "Nothing to do
-    now; wait for Claude's check of the release" (2026-11-18)."""
-    return (s["status"] == "shell" and bool(sc) and not nothing_needed(sc) and sc.get("level") != 0
+    scorer's main answer is not "nothing needed": jev said level 0 at 43 %
+    with the kind "action", and the line read "Nothing to do now; wait for
+    Claude's check of the release" (2026-11-18). And only when jev is sure
+    enough (SHELL_CONFIDENCE): a session that waited for its own build was
+    scored "action", level 3 at 62 %, but with confidence 0.24, and its line
+    said there was nothing for the user to do (2026-11-26). An unsure one
+    stays under WORKING until its shells end. A score without a confidence
+    (the claude scorer) counts as sure."""
+    sure = sc.get("confidence") is None or sc["confidence"] >= SHELL_CONFIDENCE if sc else False
+    return (s["status"] == "shell" and bool(sc) and not nothing_needed(sc) and sc.get("level") != 0 and sure
             and e.get("dismissed_stamp") != s["statusSince"] and not seen_report(state, s, sc))
 
 
