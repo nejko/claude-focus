@@ -29,6 +29,8 @@ export type CardProps = {
   priority: number | null
   /** High, or a dialog is open: the bar takes the accent. */
   isAccent: boolean
+  /** The tint under the pointer, in the hue of the card's section (draw.tsx TONES). */
+  tint?: string
 }
 
 /** Whether the pointer is over the region, and whether a press began in it. */
@@ -77,7 +79,7 @@ const Card: ClientModule<CardProps, State> = (props, surface) => {
   const value = Math.max(0, Math.min(100, Math.round(props.priority ?? 0)))
 
   return (
-    <Box flexDirection="column" rowGap="xs" paddingX="sm" paddingY="xs" {...(state.isOver ? { backgroundColor: TINT } : {})}>
+    <Box flexDirection="column" rowGap="xs" paddingX="sm" paddingY="xs" {...(state.isOver ? { backgroundColor: props.tint ?? TINT } : {})}>
       <Box flexDirection="row" alignItems="center" columnGap={1}>
         {props.priority !== null && (
           <Box flexDirection="column" justifyContent="center" width={BAR_CELLS} height={1} flexShrink={0}>
@@ -87,7 +89,7 @@ const Card: ClientModule<CardProps, State> = (props, surface) => {
           </Box>
         )}
         <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-          <Text size="footnote" weight="medium" wrap="truncate-end">
+          <Text size="footnote" weight="bold" wrap="truncate-end">
             {props.name}
           </Text>
         </Box>

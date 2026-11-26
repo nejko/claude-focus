@@ -59,6 +59,15 @@ const BAR_SVG = 'rgba(128, 128, 128, 0.6)' // greys that read on a light and a d
 const TRACK_SVG = 'rgba(128, 128, 128, 0.22)'
 const HOVER = 'rgba(128, 128, 128, 0.12)' // a card under the pointer
 const BORDER = 'rgba(128, 128, 128, 0.35)' // a plain card's edge, on the surfaces that take a raw colour
+// The ground of a card by its section, so both read at a glance and apart: light
+// orange for NEED YOU, light yellow for YOUR TO-DOS (raw colours, light enough on a
+// light and on a dark ground), an edge of the same hue, and a little more of it
+// under the pointer. The terminal keeps its plain cards.
+export const TONES = {
+  need: { ground: 'rgba(217, 119, 87, 0.10)', edge: 'rgba(217, 119, 87, 0.45)', over: 'rgba(217, 119, 87, 0.18)', tint: 'rgba(217, 119, 87, 0.10)' },
+  todo: { ground: 'rgba(214, 168, 0, 0.10)', edge: 'rgba(214, 168, 0, 0.50)', over: 'rgba(214, 168, 0, 0.18)', tint: 'rgba(214, 168, 0, 0.10)' },
+} as const
+export type Tone = keyof typeof TONES
 const BAR = { width: 40, height: 6 } // CSS pixels
 const CELLS = 5 // the terminal's bar
 const TIME = 10 // cells of PENDING's time column
@@ -70,8 +79,9 @@ const hasHover = (d: Draw) => d.surface === 'desktop' || d.surface === 'vscode'
 const isAccent = (row: { priority: number | null; hasDialog: boolean }) =>
   row.hasDialog || (row.priority ?? 0) >= HIGH
 
-/** A card's edge: the accent, else a light grey (the terminal: its dim theme colour). */
-const edge = (d: Draw, accent: boolean) => (accent ? ACCENT : d.surface === 'terminal' ? 'inactive' : BORDER)
+/** A card's edge: the accent, else its section's hue (the terminal: its dim theme colour). */
+const edge = (d: Draw, accent: boolean, tone: Tone) =>
+  accent ? ACCENT : d.surface === 'terminal' ? 'inactive' : TONES[tone].edge
 
 /** The priority as length: a thin bar filled from 0 to 100. A drawing where
  *  the surface has one, else five block characters. */
@@ -103,10 +113,12 @@ export const bar = (d: Draw, priority: number | null, accent: boolean): RenderEl
   )
 }
 
-/** A section's heading: a small bold caption with the count. */
+/** A section's heading: bold, in the text colour, the count dim beside it, so
+ *  it stands apart from the dim rows under it. */
 const head = (d: Draw, label: string, count: number) => (
-  <d.ui.Text size="caption" weight="semibold" dimColor>
-    {`${label} · ${count}`}
+  <d.ui.Text size="footnote" weight="bold">
+    {label}
+    <d.ui.Text weight="regular" dimColor>{` · ${count}`}</d.ui.Text>
   </d.ui.Text>
 )
 
@@ -117,9 +129,9 @@ const more = (d: Draw, count: number, drawn: number) =>
     </d.ui.Text>
   )
 
-/** The session's name: second to the request, small and of medium weight. */
+/** The session's name: small and bold, apart from the request under it. */
 const nameText = (d: Draw, name: string, room: number) => (
-  <d.ui.Text size="footnote" weight="medium" wrap="truncate-end">
+  <d.ui.Text size="footnote" weight="bold" wrap="truncate-end">
     {d.surface === 'terminal' ? cut(name, Math.max(8, room)) : name}
   </d.ui.Text>
 )
@@ -187,6 +199,8 @@ type Item = {
   /** NEED YOU: its priority (null: none given); YOUR TO-DOS: undefined, no bar. */
   priority?: number | null
   accent: boolean
+  /** Its section: the card's ground and edge. */
+  tone: Tone
   verbs: readonly Action[]
 }
 
@@ -197,13 +211,14 @@ type Item = {
  *  under the pointer where the surface does that. */
 const card = (d: Draw, item: Item) => {
   const { ui, t } = d
-  const { session, name, waited, verbs, accent } = item
+  const { session, name, waited, verbs, accent, tone } = item
   const shown = item.text === '' ? name : item.text
   const frame = {
     key: `row:${session}`,
     borderStyle: 'round',
-    borderColor: edge(d, accent),
-    ...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {}),
+    borderColor: edge(d, accent, tone),
+    ...(d.surface === 'terminal' ? {} : { backgroundColor: TONES[tone].ground }),
+    ...(hasHover(d) ? { hover: { backgroundColor: TONES[tone].over } } : {}),
   } as const
   const { Client } = ui
 
@@ -227,6 +242,7 @@ const card = (d: Draw, item: Item) => {
             warning: item.warning ?? '',
             priority: item.priority === undefined ? null : Math.round(item.priority ?? 0),
             isAccent: accent,
+            tint: TONES[tone].tint,
           }}
         />
         <ui.Box flexGrow={1} flexShrink={0} flexDirection="row" justifyContent="flex-end" paddingTop="xs" paddingRight="sm">
@@ -266,9 +282,21 @@ const card = (d: Draw, item: Item) => {
   )
 }
 
+/** A row drawn by row.tsx (a Client) where the pane draws cards that way:
+ *  a click anywhere on it goes there, and its name keeps its weight. */
+const clientRow = (d: Draw, session: string, when: string, name: string, text: string, quiet: boolean) => {
+  const { Client } = d.ui
+
+  return d.clients && Client !== undefined ? (
+    <Client key={`row:${session}`} module="./row.tsx" width={Math.max(12, d.columns)}
+      props={{ session, when, name, text, quiet }} />
+  ) : null
+}
+
 /** A row of PENDING: when it wakes, its name (the button that goes there),
  *  what it waits for. */
-const pendingRow = (d: Draw, row: PendingRow) => (
+const pendingRow = (d: Draw, row: PendingRow) =>
+  clientRow(d, row.session, row.when, row.name, row.text, false) ?? (
   <d.ui.Box key={`row:${row.session}`} flexDirection="row" alignItems="center" columnGap={1} paddingX="xs"
     {...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {})}>
     <d.ui.Box width={TIME} flexShrink={0}>
@@ -277,7 +305,7 @@ const pendingRow = (d: Draw, row: PendingRow) => (
       </d.ui.Text>
     </d.ui.Box>
     <d.ui.Button key={`go:${row.session}`} plain onPress={() => d.press('go', row.session)}>
-      <d.ui.Text size="footnote" weight="medium">
+      <d.ui.Text size="footnote" weight="bold">
         {d.surface === 'terminal' ? cut(row.name, 20) : row.name}
       </d.ui.Text>
     </d.ui.Button>
@@ -287,11 +315,12 @@ const pendingRow = (d: Draw, row: PendingRow) => (
       </d.ui.Text>
     </d.ui.Box>
   </d.ui.Box>
-)
+  )
 
 /** A row of WORKING or FREE: the session's name, the button that goes there.
  *  Dim: these sessions need nothing from the user now. */
-const nameRow = (d: Draw, row: NameRow) => (
+const nameRow = (d: Draw, row: NameRow) =>
+  clientRow(d, row.session, '', row.name, '', true) ?? (
   <d.ui.Box key={`row:${row.session}`} flexDirection="row" alignItems="center" paddingX="xs"
     {...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {})}>
     <d.ui.Button key={`go:${row.session}`} plain onPress={() => d.press('go', row.session)}>
@@ -300,12 +329,12 @@ const nameRow = (d: Draw, row: NameRow) => (
       </d.ui.Text>
     </d.ui.Button>
   </d.ui.Box>
-)
+  )
 
 const section = (d: Draw, label: string, count: number, rows: RenderElement[]) =>
   rows.length > 0 && (
     <d.ui.Box flexDirection="column" rowGap="xs">
-      {head(d, label, count)}
+      <d.ui.Box paddingBottom="xs">{head(d, label, count)}</d.ui.Box>
       {rows}
       {more(d, count, rows.length)}
     </d.ui.Box>
@@ -327,12 +356,12 @@ export const pane = (d: Draw, q: Queue): RenderElement => {
     )
   }
   const need = q.need.map(row =>
-    card(d, { ...row, notes: needNotes(d, q, row), warning: wakeUpNote(d, row), accent: isAccent(row), verbs: NEED_VERBS }))
+    card(d, { ...row, notes: needNotes(d, q, row), warning: wakeUpNote(d, row), accent: isAccent(row), tone: 'need', verbs: NEED_VERBS }))
   const todo = q.todo.map(row =>
-    card(d, { ...row, notes: todoNotes(d, q, row), warning: null, accent: false, verbs: TODO_VERBS }))
+    card(d, { ...row, notes: todoNotes(d, q, row), warning: null, accent: false, tone: 'todo', verbs: TODO_VERBS }))
 
   return (
-    <ui.Box flexDirection="column" rowGap="sm">
+    <ui.Box flexDirection="column" rowGap="lg">
       {q.need.length === 0 && <ui.Text dimColor>{t.nothing}</ui.Text>}
       {section(d, t.need, q.counts.need, need)}
       {section(d, t.todo, q.counts.todo, todo)}

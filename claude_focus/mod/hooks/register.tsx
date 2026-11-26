@@ -393,13 +393,13 @@ const drawing = (
   clients,
 })
 
-/** The session a card's body (card.tsx) asks to go to: `{ go: <id> }`, for a
- *  session the pane shows in a card, else null. The post comes from code
+/** The session a card's body (card.tsx) or a row (row.tsx) asks to go to:
+ *  `{ go: <id> }`, for a session the pane shows, else null. The post comes from code
  *  that runs where the pane draws, so it is checked before anything runs. */
 const goal = (data: unknown, q: Queue): string | null => {
   const go = typeof data === 'object' && data !== null ? (data as { go?: unknown }).go : undefined
 
-  return typeof go === 'string' && isId(go) && [...q.need, ...q.todo].some(row => row.session === go) ? go : null
+  return typeof go === 'string' && isId(go) && [...q.need, ...q.todo, ...q.pending, ...q.working, ...q.free].some(row => row.session === go) ? go : null
 }
 
 export const register: Register = (on, options) => {

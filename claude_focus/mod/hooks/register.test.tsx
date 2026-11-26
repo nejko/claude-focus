@@ -257,7 +257,8 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     // WORKING and FREE: a heading of its own each, one name per row, the name goes there.
     expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING · 1')
     expect(await ui.find({ type: 'Text', text: /^FREE/ })).toBeUndefined() // none free: no heading
-    expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe('tests')
+    // On the desktop app the row is a Client (row.tsx), elsewhere the name is the button.
+    expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe(surface === 'desktop' ? undefined : 'tests')
     // How long each has waited, what it is (dim), the dialog, the wake-up that was not sent.
     expect(await cardText(ui, surface, NOTES, 'waits 2h')).toBeDefined()
     expect(await cardText(ui, surface, ME, 'waits 20m')).toBeDefined()
@@ -337,18 +338,21 @@ test('the pointer over the body of a card tints it, until it leaves', async ($, 
   await ui.unmount()
 })
 
-test('a post that names no session of a card runs nothing', async ($, on) => {
+test('a post that names no session of the pane runs nothing', async ($, on) => {
   const { ran } = world(on, { [QUEUE]: queueFile() })
   await $.session.start(START)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  // A session in WORKING (no card), one the queue does not hold, not an id, not a string.
-  for (const data of [{ go: TESTS }, { go: '99999999-9999-4999-8999-999999999999' }, { go: '../x' }, { go: 7 }, 'go']) {
+  // One the queue does not hold, not an id, not a string.
+  for (const data of [{ go: '99999999-9999-4999-8999-999999999999' }, { go: '../x' }, { go: 7 }, 'go']) {
     await ui.post(data, { in: `card:${NOTES}` })
   }
   expect(ran).toEqual([])
   await ui.post({ go: OFFER }, { in: `card:${OFFER}` })
   expect(ran).toEqual([['claude-focus', 'go', OFFER]])
+  // A row of WORKING (row.tsx) goes there too.
+  await ui.post({ go: TESTS }, { in: `row:${TESTS}` })
+  expect(ran).toEqual([['claude-focus', 'go', OFFER], ['claude-focus', 'go', TESTS]])
   await ui.unmount()
 })
 
