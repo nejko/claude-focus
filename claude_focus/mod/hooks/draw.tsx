@@ -53,14 +53,14 @@ export type Draw = {
 }
 
 // The bar's colour, as the focus screen has it: red from HIGH, amber from MID,
-// else grey; an open dialog the accent. A card that is high or shows a dialog
-// also gets the accent edge.
+// else grey, by the priority alone (Nejc, 2026-11-26: an orange bar for every
+// open dialog made bars of one priority differ). A card that is high or shows
+// a dialog gets the accent edge, and a dialog says "dialog open" under it.
 const HIGH = 80
 const MID = 60
 const RED = '#e5484d'
 const AMBER = '#e2a336'
 const ACCENT = 'claude' // the theme's accent, on every surface
-const ACCENT_SVG = '#d97757' // the same, in a drawing (no theme keys there)
 const BAR_SVG = 'rgba(128, 128, 128, 0.6)' // greys that read on a light and a dark ground
 const TRACK_SVG = 'rgba(128, 128, 128, 0.22)'
 const HOVER = 'rgba(128, 128, 128, 0.12)' // a card under the pointer
@@ -85,14 +85,13 @@ const hasHover = (d: Draw) => d.surface === 'desktop' || d.surface === 'vscode'
 const isAccent = (row: { priority: number | null; hasDialog: boolean }) =>
   row.hasDialog || (row.priority ?? 0) >= HIGH
 
-/** The bar's fill: the accent for an open dialog, red when high, amber when
- *  middling, else grey. */
-export const barFill = (priority: number | null, hasDialog: boolean) =>
-  hasDialog ? ACCENT_SVG : (priority ?? 0) >= HIGH ? RED : (priority ?? 0) >= MID ? AMBER : BAR_SVG
+/** The bar's fill: red when high, amber when middling, else grey. */
+export const barFill = (priority: number | null) =>
+  (priority ?? 0) >= HIGH ? RED : (priority ?? 0) >= MID ? AMBER : BAR_SVG
 
 /** The same on the terminal, as a theme colour (undefined: dim). */
-const barTone = (priority: number | null, hasDialog: boolean) =>
-  hasDialog ? ACCENT : (priority ?? 0) >= HIGH ? 'error' : (priority ?? 0) >= MID ? 'warning' : undefined
+const barTone = (priority: number | null) =>
+  (priority ?? 0) >= HIGH ? 'error' : (priority ?? 0) >= MID ? 'warning' : undefined
 
 /** A card's edge: the accent, else its section's hue (the terminal: its dim theme colour). */
 const edge = (d: Draw, accent: boolean, tone: Tone) =>
@@ -100,7 +99,7 @@ const edge = (d: Draw, accent: boolean, tone: Tone) =>
 
 /** The priority as length: a thin bar filled from 0 to 100. A drawing where
  *  the surface has one, else five block characters. */
-export const bar = (d: Draw, priority: number | null, hasDialog: boolean): RenderElement => {
+export const bar = (d: Draw, priority: number | null): RenderElement => {
   const { ui, t } = d
   const value = Math.max(0, Math.min(100, Math.round(priority ?? 0)))
   const { Svg } = ui
@@ -109,7 +108,7 @@ export const bar = (d: Draw, priority: number | null, hasDialog: boolean): Rende
     const { width, height } = BAR
     const round = height / 2
     const filled = value === 0 ? 0 : Math.max(height, Math.round((width * value) / 100))
-    const fill = barFill(priority, hasDialog)
+    const fill = barFill(priority)
     const source =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
       `<rect width="${width}" height="${height}" rx="${round}" fill="${TRACK_SVG}"/>` +
@@ -119,7 +118,7 @@ export const bar = (d: Draw, priority: number | null, hasDialog: boolean): Rende
     return <Svg source={source} alt={t.priority(value)} width={width} height={height} />
   }
   const cells = Math.round((value / 100) * CELLS)
-  const tone = barTone(priority, hasDialog)
+  const tone = barTone(priority)
 
   return (
     <ui.Text color={tone} dimColor={tone === undefined}>
@@ -262,7 +261,7 @@ const card = (d: Draw, item: Item) => {
             notes,
             warning: item.warning ?? '',
             priority: item.priority === undefined ? null : Math.round(item.priority ?? 0),
-            fill: barFill(item.priority ?? null, item.hasDialog === true),
+            fill: barFill(item.priority ?? null),
             tint: TONES[tone].tint,
           }}
         />
@@ -272,7 +271,7 @@ const card = (d: Draw, item: Item) => {
       </ui.Box>
     )
   }
-  const lead = item.priority === undefined ? null : bar(d, item.priority, item.hasDialog === true)
+  const lead = item.priority === undefined ? null : bar(d, item.priority)
 
   return (
     <ui.Box {...frame} flexDirection="column" paddingX="sm" paddingY="xs" rowGap="xs">
@@ -450,7 +449,7 @@ export const band = (d: Draw, q: Queue, columns: number): RenderElement | null =
 
   return (
     <ui.Box flexDirection="row" alignItems="center" columnGap={1}>
-      {bar(d, top.priority, top.hasDialog)}
+      {bar(d, top.priority)}
       <ui.Box {...SHRINK}>
         <ui.Text wrap="truncate-end">
           <ui.Text dimColor>{lead}</ui.Text>

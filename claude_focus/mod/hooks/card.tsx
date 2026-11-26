@@ -27,7 +27,7 @@ export type CardProps = {
   warning: string
   /** 0 to 100, or null for no bar (a to-do). */
   priority: number | null
-  /** The bar's colour (draw.tsx barFill: red, amber, grey, or the accent for a dialog). */
+  /** The bar's colour (draw.tsx barFill: red, amber or grey, by the priority). */
   fill?: string
   /** The tint under the pointer, in the hue of the card's section (draw.tsx TONES). */
   tint?: string

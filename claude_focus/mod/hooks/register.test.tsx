@@ -266,14 +266,15 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     expect(await cardText(ui, surface, NOTES, /^dialog open/)).toBeDefined()
     expect(await cardText(ui, surface, NOTES, /decision/)).toBeUndefined()
     expect(await cardText(ui, surface, ME, /wake-up not sent: the deploy finished/)).toBeDefined()
-    // The priority as length: in a card's body a filled Box (the accent when high or a dialog
-    // is open), on the terminal five block characters; a to-do has none.
+    // The priority as length: in a card's body a filled Box, coloured by the priority alone
+    // as on the focus screen (amber from 60, red from 80, else grey; an open dialog does not
+    // change it), on the terminal five block characters; a to-do has none.
     if (surface === 'desktop') {
-      const high = await fillOf(ui, NOTES)
+      const high = await fillOf(ui, NOTES) // 70, with an open dialog
       const low = await fillOf(ui, ME)
-      expect([high?.props?.width, high?.props?.backgroundColor]).toEqual(['70%', '#d97757'])
+      expect([high?.props?.width, high?.props?.backgroundColor]).toEqual(['70%', '#e2a336'])
       expect(low?.props?.width).toBe('55%')
-      expect(low?.props?.backgroundColor).not.toBe('#d97757')
+      expect(low?.props?.backgroundColor).toBe('rgba(128, 128, 128, 0.6)')
       expect(await fillOf(ui, OFFER)).toBeUndefined()
     } else {
       expect(await ui.find({ type: 'Text', text: '▰▰▰▱▱' })).toBeDefined()
