@@ -57,6 +57,10 @@ def own_pane():
     return os.environ.get("ITERM_SESSION_ID", "").split(":")[-1]
 
 
+GO_WAIT_S = 1.5      # go waits this long for the tab's window to be in front
+GO_AGAIN_EVERY = 3   # polls of 0.1 s: then it orders the tab front again
+
+
 class Bridge:
     name, label = "iterm", "iTerm2"
     profiles = restores = hotkeys = True  # colored profiles, window restore (restore.py), global hotkeys
@@ -311,9 +315,7 @@ class Bridge:
         tab = self.app.get_tab_by_id(k["tab_id"])
         if tab is None:
             return False
-        await self.app.async_activate(raise_all_windows=False, ignoring_other_apps=True)
-        await tab.async_activate(order_window_front=True)
-        await asyncio.sleep(0.15)
+        await self._bring(tab)
         if zoom and await self._maximized() and tab.current_session.session_id != sid:
             await self._toggle_maximize()
         s = self.app.get_session_by_id(sid) or k["session"]
@@ -322,6 +324,31 @@ class Bridge:
         if zoom and len(tab.sessions) > 1 and not await self._maximized():
             await self._toggle_maximize()
         return True
+
+    async def _bring(self, tab):
+        """iTerm2 active with this tab's window in front. The tab first, then
+        the app: activating iTerm2 raises its key window, and macOS finishes
+        that only after the call returns. From another app (a card in Claude
+        Desktop) the window that was key before could stay in front: the
+        first click showed another window, the second the right one
+        (2026-11-26, 25 windows). So the tab is ordered front again until it
+        is (at most GO_WAIT_S)."""
+        await tab.async_activate(order_window_front=True)
+        await self.app.async_activate(raise_all_windows=False, ignoring_other_apps=True)
+        for n in range(int(GO_WAIT_S / 0.1)):
+            await asyncio.sleep(0.1)
+            await self.app.async_refresh_focus()
+            w = self.app.current_window
+            if self.app.app_active and w is not None and w.current_tab is not None \
+                    and w.current_tab.tab_id == tab.tab_id:
+                if n >= GO_AGAIN_EVERY:
+                    store.log(f"go: iTerm2 showed another window first; its tab came to the front after {n / 10:.1f} s")
+                return True
+            if n % GO_AGAIN_EVERY == GO_AGAIN_EVERY - 1:
+                await tab.async_activate(order_window_front=True)
+                await self.app.async_activate(raise_all_windows=False, ignoring_other_apps=True)
+        store.log(f"go: the tab {tab.tab_id} was not in front after {GO_WAIT_S} s")
+        return False
 
     async def theme(self):
         """iTerm2's theme now: "dark", "light", or with more words ("light highContrast")."""
@@ -342,7 +369,9 @@ class Bridge:
         sid = own_pane()
         s = self.app.get_session_by_id(sid) if sid else None
         if s:
-            await self.app.async_activate(raise_all_windows=False, ignoring_other_apps=True)
+            _, tab = self.app.get_window_and_tab_for_session(s)
+            if tab is not None:
+                await self._bring(tab)
             await s.async_activate(select_tab=True, order_window_front=True)
 
     async def watch_focus(self, sid, on_change):
