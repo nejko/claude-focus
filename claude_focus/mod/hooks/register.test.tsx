@@ -254,9 +254,10 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /^NEED YOU/ }))?.text).toBe('NEED YOU · 2')
     expect((await ui.find({ type: 'Text', text: /^YOUR TO-DOS/ }))?.text).toBe('YOUR TO-DOS · 1')
     expect((await ui.find({ type: 'Text', text: /^PENDING/ }))?.text).toBe('PENDING · 1')
-    // WORKING and FREE: one line, no list.
-    expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING 1: tests')
-    expect(await ui.find({ key: `go:${TESTS}` })).toBeUndefined()
+    // WORKING and FREE: a heading of its own each, one name per row, the name goes there.
+    expect((await ui.find({ type: 'Text', text: /^WORKING/ }))?.text).toBe('WORKING · 1')
+    expect(await ui.find({ type: 'Text', text: /^FREE/ })).toBeUndefined() // none free: no heading
+    expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe('tests')
     // How long each has waited, what it is (dim), the dialog, the wake-up that was not sent.
     expect(await cardText(ui, surface, NOTES, 'waits 2h')).toBeDefined()
     expect(await cardText(ui, surface, ME, 'waits 20m')).toBeDefined()
@@ -680,7 +681,7 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
     expect((await ui.find({ type: 'Text', text: /^ČAKAJO NATE/ }))?.text).toBe('ČAKAJO NATE · 2')
     expect((await ui.find({ type: 'Text', text: /^TVOJE NALOGE/ }))?.text).toBe('TVOJE NALOGE · 1')
     expect((await ui.find({ type: 'Text', text: /^ČAKAJO ·/ }))?.text).toBe('ČAKAJO · 1')
-    expect((await ui.find({ type: 'Text', text: /^DELAJO/ }))?.text).toBe('DELAJO 1: tests')
+    expect((await ui.find({ type: 'Text', text: /^DELAJO/ }))?.text).toBe('DELAJO · 1')
     expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('✓')
     expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('+1 h')
     // The kinds are words too; the English pane shows their codes (the card test).

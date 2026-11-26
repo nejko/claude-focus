@@ -289,21 +289,18 @@ const pendingRow = (d: Draw, row: PendingRow) => (
   </d.ui.Box>
 )
 
-/** WORKING and FREE: one dim line of counts and names. */
-const summary = (d: Draw, q: Queue) => {
-  const part = (label: string, rows: readonly NameRow[], count: number) =>
-    count === 0 ? '' : `${label} ${count}: ${rows.map(row => row.name).join(', ')}${count > rows.length ? ' …' : ''}`
-  const parts = [part(d.t.working, q.working, q.counts.working), part(d.t.free, q.free, q.counts.free)]
-    .filter(text => text !== '')
-
-  return (
-    parts.length > 0 && (
-      <d.ui.Text size="caption" dimColor>
-        {parts.join('  ·  ')}
+/** A row of WORKING or FREE: the session's name, the button that goes there.
+ *  Dim: these sessions need nothing from the user now. */
+const nameRow = (d: Draw, row: NameRow) => (
+  <d.ui.Box key={`row:${row.session}`} flexDirection="row" alignItems="center" paddingX="xs"
+    {...(hasHover(d) ? { hover: { backgroundColor: HOVER } } : {})}>
+    <d.ui.Button key={`go:${row.session}`} plain onPress={() => d.press('go', row.session)}>
+      <d.ui.Text size="footnote" dimColor>
+        {d.surface === 'terminal' ? cut(row.name, Math.max(12, d.columns - 4)) : row.name}
       </d.ui.Text>
-    )
-  )
-}
+    </d.ui.Button>
+  </d.ui.Box>
+)
 
 const section = (d: Draw, label: string, count: number, rows: RenderElement[]) =>
   rows.length > 0 && (
@@ -315,7 +312,7 @@ const section = (d: Draw, label: string, count: number, rows: RenderElement[]) =
   )
 
 /** The pane in full: NEED YOU and YOUR TO-DOS as cards, PENDING as rows with
- *  their time, WORKING and FREE as one line. */
+ *  their time, WORKING and FREE as one name per row. */
 export const pane = (d: Draw, q: Queue): RenderElement => {
   const { ui, t } = d
 
@@ -340,7 +337,8 @@ export const pane = (d: Draw, q: Queue): RenderElement => {
       {section(d, t.need, q.counts.need, need)}
       {section(d, t.todo, q.counts.todo, todo)}
       {section(d, t.pending, q.counts.pending, q.pending.map(row => pendingRow(d, row)))}
-      {summary(d, q)}
+      {section(d, t.working, q.counts.working, q.working.map(row => nameRow(d, row)))}
+      {section(d, t.free, q.counts.free, q.free.map(row => nameRow(d, row)))}
     </ui.Box>
   )
 }
