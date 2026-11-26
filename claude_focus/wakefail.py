@@ -69,7 +69,7 @@ def tail(cwd, session_id):
             read += len(line) + 1
             if read > LOOK_BACK:
                 break
-            if out and sessions_mod.TURN_END in line and sessions_mod._is_turn_end(line):
+            if out and sessions_mod._is_turn_end(line):
                 break
             if b'"user"' not in line and b'"assistant"' not in line:
                 continue
