@@ -26,10 +26,15 @@
       "default": "en"
     },
     "band": {
-      "type": "boolean",
+      "type": "string",
       "title": "Row above the prompt",
-      "description": "Show the row above the prompt that names the session that needs you most, with its button go. Off: only the pane (/claude-focus) shows the queue",
-      "default": true
+      "description": "Where the row above the prompt shows, which names the session that needs you most: desktop (only in the Claude desktop app, the default; a terminal has the claude-focus screen), all (also in terminal sessions), off (nowhere: the queue only in the pane /claude-focus)",
+      "options": [
+        "desktop",
+        "all",
+        "off"
+      ],
+      "default": "desktop"
     }
   }
 }

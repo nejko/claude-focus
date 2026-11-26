@@ -519,7 +519,7 @@ test('the rows go when the engine stops: at the second failed read, or when the 
   await ui.unmount()
 })
 
-test('the band names the next session and goes to it', async ($, on) => {
+test('the band names the next session and goes to it', { options: { band: 'all' } }, async ($, on) => {
   const { ran } = world(on, { [QUEUE]: queueFile(NOTES) })
   await $.session.start(START)
 
@@ -549,7 +549,20 @@ test('the band is absent when this session is the top of the queue', async ($, o
   }
 })
 
-test('the option band off: no row above the prompt, the pane as before', { options: { band: false } }, async ($, on) => {
+test('by default the band shows only in the desktop app', async ($, on) => {
+  world(on, { [QUEUE]: queueFile(NOTES) })
+  await $.session.start(START)
+
+  const desk = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await desk.find({ type: 'Text', text: /next/ }))?.text).toBe('claude-focus · 2 need you · next: notes: Send the offer?')
+  await desk.unmount()
+  const term = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await term.find({ type: 'Text', text: /claude-focus/ })).toBeUndefined()
+  expect(await term.find({ type: 'Button' })).toBeUndefined()
+  await term.unmount()
+})
+
+test('the option band off: no row above the prompt, the pane as before', { options: { band: 'off' } }, async ($, on) => {
   world(on, { [QUEUE]: queueFile(NOTES) })
   await $.session.start(START)
 
@@ -695,7 +708,7 @@ test('the heartbeat is written while no engine runs, too', async ($, on) => {
   expect(JSON.parse(disk.get(BEAT) ?? '').session).toBe(ME)
 })
 
-test('the texts are Slovenian when the option language is sl', { options: { language: 'sl' } }, async ($, on) => {
+test('the texts are Slovenian when the option language is sl', { options: { language: 'sl', band: 'all' } }, async ($, on) => {
   world(on, { [QUEUE]: queueFile() })
   await $.session.start(START)
 

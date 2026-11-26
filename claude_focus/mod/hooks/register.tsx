@@ -481,13 +481,18 @@ export const register: Register = (on, options) => {
 
   // The row above the prompt: shown while another session needs the user
   // more than this one. No row when no session needs them, when this session
-  // is the top of the queue, or when no engine runs. The option `band` off:
-  // no row at all, only the pane.
-  if (options.band === false) {
-    return
-  }
+  // is the top of the queue, or when no engine runs. The option `band`:
+  // desktop (the default) draws it only in the Claude desktop app, as a
+  // terminal has the claude-focus screen (Nejc did not want it in his
+  // terminal sessions, 2026-11-26); all on every surface; off nowhere.
+  const where = typeof options.band === 'string' ? options.band : 'desktop'
+  const hasBand = (surface: string) => where === 'all' || (where === 'desktop' && surface === 'desktop')
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    notice($, self, e)
+    notice($, self, e) // the surface, for the heartbeat and the sidebar, also without a row
+    if (!hasBand(e.surface)) {
+      return next(e)
+    }
     const q = await read($, queue)
     const row = e.props.hasSurvey ? null : band(drawing($, self, e, $.ui.resolve(e) as Ui), q, e.props.bodyColumns)
 

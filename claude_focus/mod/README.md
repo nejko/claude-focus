@@ -72,9 +72,11 @@ Set them when you install the plugin, or later in `/config`.
   words, and the kinds of rows (`decision` shows as "odločitev"). A row's
   line and a wake-up's reason come from the engine: claude-focus's own
   setting `"language"` in its `config.json` puts those into Slovenian.
-- `band` (default on): the row above the prompt that names the session that
-  needs you most, with its button `go`. Turn it off to see the queue only in
-  the pane (`/claude-focus`).
+- `band`: where the row above the prompt shows, which names the session that
+  needs you most, with its button `go`: `desktop` (the default) only in the
+  Claude desktop app, since a terminal has the claude-focus screen; `all`
+  also in terminal sessions; `off` nowhere, the queue only in the pane
+  (`/claude-focus`).
 
 A change through `claude plugin configure` reloads the plugin in the sessions
 that run, which write one line about it into their conversation.
