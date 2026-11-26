@@ -548,6 +548,23 @@ test('the band is absent when this session is the top of the queue', async ($, o
   }
 })
 
+test('the option band off: no row above the prompt, the pane as before', { options: { band: false } }, async ($, on) => {
+  world(on, { [QUEUE]: queueFile(NOTES) })
+  await $.session.start(START)
+
+  for (const surface of SURFACES) {
+    const band = await $.ui.mount({ ...BAND, surface })
+    expect(await band.find({ type: 'Button' })).toBeUndefined()
+    expect(await band.find({ type: 'Text', text: /claude-focus/ })).toBeUndefined()
+    await band.unmount()
+
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.drawn()
+    expect(await cardText(ui, surface, NOTES, 'Send the offer?')).toBeDefined()
+    await ui.unmount()
+  }
+})
+
 test('the band is absent when no session needs the user', async ($, on) => {
   const quiet = JSON.parse(queueFile())
   quiet.sections.need = []

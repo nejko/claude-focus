@@ -78,7 +78,7 @@ const en: Texts = {
   me: 'this session',
   dialog: 'dialog open',
   wakeUp: 'wake-up not sent',
-  waitsFor: what => `waits for ${what}`,
+  waitsFor: what => `waiting for ${what}`,
   nothing: 'Nothing needs you now.',
   more: n => `+${n} more`,
   needYou: n => (n === 1 ? '1 needs you' : `${n} need you`),

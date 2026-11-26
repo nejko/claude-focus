@@ -481,7 +481,11 @@ export const register: Register = (on, options) => {
 
   // The row above the prompt: shown while another session needs the user
   // more than this one. No row when no session needs them, when this session
-  // is the top of the queue, or when no engine runs.
+  // is the top of the queue, or when no engine runs. The option `band` off:
+  // no row at all, only the pane.
+  if (options.band === false) {
+    return
+  }
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     notice($, self, e)
     const q = await read($, queue)
