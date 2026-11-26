@@ -179,6 +179,14 @@ class AskWriterTest(unittest.TestCase):
         self.assertIn("reload the extension", prompt)
         self.assertIn("immediate next step", system)
 
+    def test_it_says_whether_the_user_is_needed_now(self):
+        r, call = self.run_score(status="shell", reply={"structured_output": {
+            "ask": "Nothing to do now; wait for the agent's draft", "needed_now": False}, "total_cost_usd": 0.0007})
+        self.assertIs(r["ask_needed_now"], False)
+        self.assertIn("needed_now", call.await_args.args[2]["required"])
+        r, _ = self.run_score()  # an older reply without the field: no opinion
+        self.assertNotIn("ask_needed_now", r)
+
     def test_not_for_a_session_that_needs_nothing(self):
         for kind in ("info", "nothing"):
             r, call = self.run_score(kind=kind)

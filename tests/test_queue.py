@@ -101,6 +101,14 @@ class ClassifyTest(unittest.TestCase):
         })
         self.assertEqual(sorted(i["s"]["sessionId"] for i in v["need"]), ["claude", "sure"])
         self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["unsure"])
+        # The line's writer says nothing waits on the user now (2026-11-26, at confidence 0.40).
+        waits = sess("waits", status="shell")
+        v = self.classify([waits, sure], {
+            "waits": {"score": dict(score(waits["statusSince"], 57, **jev), confidence=0.4, ask_needed_now=False)},
+            "sure": {"score": dict(score(sure["statusSince"], 53, **jev), confidence=0.4, ask_needed_now=True)},
+        })
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["sure"])
+        self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["waits"])
         # An idle session (its shells ended) needs the user, however unsure the score.
         idle = sess("idle", status="idle")
         v = self.classify([idle], {"idle": {"score": dict(score(idle["statusSince"], 53, **jev), confidence=0.24)}})

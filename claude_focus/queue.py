@@ -123,9 +123,13 @@ def shell_asks_user(state, s, e, sc):
     scored "action", level 3 at 62 %, but with confidence 0.24, and its line
     said there was nothing for the user to do (2026-11-26). An unsure one
     stays under WORKING until its shells end. A score without a confidence
-    (the claude scorer) counts as sure."""
+    (the claude scorer) counts as sure. And not when the line's writer (the
+    ask model, which reads the whole turn) says nothing waits on the user
+    now: jev said "review", level 3 at 61 % with confidence 0.40, while the
+    line read "Nothing to do now; wait for the agent's draft" (2026-11-26)."""
     sure = sc.get("confidence") is None or sc["confidence"] >= SHELL_CONFIDENCE if sc else False
     return (s["status"] == "shell" and bool(sc) and not nothing_needed(sc) and sc.get("level") != 0 and sure
+            and sc.get("ask_needed_now") is not False
             and e.get("dismissed_stamp") != s["statusSince"] and not seen_report(state, s, sc))
 
 

@@ -143,7 +143,10 @@ GOLDEN = {
         'u need to do"), or the "recap:" line on the screen.\n- Not what the session did, not work t'
         'hat it or another session will do, and not decisions that it only lists for later.\n- Imper'
         'ative, at most 100 characters, in the language of the last message.\n- Name the concrete th'
-        'ing: the page, file, button, command or person.'
+        'ing: the page, file, button, command or person.\n- needed_now: false when nothing waits on An'
+        'a now, because the session only waits for its own work (a background task, an agent, a bui'
+        'ld, a result it reads itself) and goes on by itself; the line then says what it waits for.'
+        ' true when Ana must decide, act, review or answer now.'
     ),
     'jev_reason': (
         'jev: this week (60%), confidence 0.81'

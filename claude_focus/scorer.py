@@ -147,14 +147,16 @@ async def score(sess, screen, last_text, cfg, now=None):
     # question (whose own text is best), a small Claude model writes the line.
     if cfg.get("ask_model") and result["kind"] not in ("info", "nothing") \
             and not ask.open_question(screen, last_text, sess["status"]):
-        line, cost = await write_ask(sess, screen, last_text, cfg)
+        line, cost, needed = await write_ask(sess, screen, last_text, cfg)
         if line:
             result.update(ask=line, ask_model=cfg["ask_model"], ask_cost_usd=cost)
+        if needed is not None:
+            result["ask_needed_now"] = needed  # its second opinion (queue.shell_asks_user)
     return result
 
 
-ASK_SCHEMA = {"type": "object", "properties": {"ask": {"type": "string"}},
-              "required": ["ask"], "additionalProperties": False}
+ASK_SCHEMA = {"type": "object", "properties": {"ask": {"type": "string"}, "needed_now": {"type": "boolean"}},
+              "required": ["ask", "needed_now"], "additionalProperties": False}
 
 ASK_SYSTEM = """You write one line in {user}'s queue of Claude Code sessions: what {user} \
 must do in this session NOW, so that {user} can act without reading the session first.
@@ -165,7 +167,11 @@ near the end of the last message (often under a heading such as "Needed from you
 - Not what the session did, not work that it or another session will do, and not \
 decisions that it only lists for later.
 - Imperative, at most 100 characters, in {ask_language}.
-- Name the concrete thing: the page, file, button, command or person."""
+- Name the concrete thing: the page, file, button, command or person.
+- needed_now: false when nothing waits on {user} now, because the session only waits for \
+its own work (a background task, an agent, a build, a result it reads itself) and goes on \
+by itself; the line then says what it waits for. true when {user} must decide, act, \
+review or answer now."""
 
 
 def ask_prompt(sess, screen, last_text):
@@ -186,12 +192,15 @@ def ask_system():
 
 
 async def write_ask(sess, screen, last_text, cfg):
-    """(line, cost in USD) from cfg["ask_model"]; ("", cost) on failure, and
-    the row keeps the line that ask.extract found."""
+    """(line, cost in USD, needed now: True, False or None) from
+    cfg["ask_model"]; ("", cost, None) on failure, and the row keeps the
+    line that ask.extract found."""
     data = await _claude(ask_prompt(sess, screen, last_text), ask_system(), ASK_SCHEMA,
                          cfg["ask_model"], sess.get("name"), scoring=False)
-    line = ((data or {}).get("structured_output") or {}).get("ask", "")
-    return ask.tidy(line) if line else "", (data or {}).get("total_cost_usd") or 0
+    out = (data or {}).get("structured_output") or {}
+    line, needed = out.get("ask", ""), out.get("needed_now")
+    return (ask.tidy(line) if line else "", (data or {}).get("total_cost_usd") or 0,
+            needed if isinstance(needed, bool) else None)
 
 
 async def _claude(prompt, system, schema, model, name, scoring=True):
