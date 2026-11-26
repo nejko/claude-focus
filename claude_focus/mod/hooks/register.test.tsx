@@ -260,9 +260,11 @@ test('the pane draws every item as a card, on every surface', async ($, on) => {
     // On the desktop app the row is a Client (row.tsx), elsewhere the name is the button.
     expect((await ui.find({ key: `go:${TESTS}` }))?.text).toBe(surface === 'desktop' ? undefined : 'tests')
     // How long each has waited, what it is (dim), the dialog, the wake-up that was not sent.
-    expect(await cardText(ui, surface, NOTES, 'waits 2h')).toBeDefined()
-    expect(await cardText(ui, surface, ME, 'waits 20m')).toBeDefined()
-    expect(await cardText(ui, surface, NOTES, /decision · dialog open/)).toBeDefined()
+    expect(await cardText(ui, surface, NOTES, 'waiting 2h')).toBeDefined()
+    expect(await cardText(ui, surface, ME, 'waiting 20m')).toBeDefined()
+    // Under the request only the states that change what to do, not the kind.
+    expect(await cardText(ui, surface, NOTES, /^dialog open/)).toBeDefined()
+    expect(await cardText(ui, surface, NOTES, /decision/)).toBeUndefined()
     expect(await cardText(ui, surface, ME, /wake-up not sent: the deploy finished/)).toBeDefined()
     // The priority as length: in a card's body a filled Box (the accent when high or a dialog
     // is open), on the terminal five block characters; a to-do has none.
@@ -689,9 +691,9 @@ test('the texts are Slovenian when the option language is sl', { options: { lang
     expect((await ui.find({ key: `done:${NOTES}` }))?.text).toBe('✓')
     expect((await ui.find({ key: `snooze:${NOTES}` }))?.text).toBe('+1 h')
     // The kinds are words too; the English pane shows their codes (the card test).
-    expect(await cardText(ui, surface, NOTES, /odločitev · odprt dialog/)).toBeDefined()
+    expect(await cardText(ui, surface, NOTES, /^odprt dialog/)).toBeDefined()
     expect(await cardText(ui, surface, ME, /bujenje ni poslano/)).toBeDefined()
-    expect(await cardText(ui, surface, OFFER, 'tvoja naloga · čaka na: a reply to the mail')).toBeDefined()
+    expect(await cardText(ui, surface, OFFER, 'čaka na: a reply to the mail')).toBeDefined()
     expect(await cardText(ui, surface, NOTES, 'čaka 2 h')).toBeDefined()
     expect(await cardText(ui, surface, ME, 'čaka 20 min')).toBeDefined()
     expect((await ui.find({ key: `go:${NOTES}` }))?.text).toBe(surface === 'desktop' ? undefined : 'Pojdi →')

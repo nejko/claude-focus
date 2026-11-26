@@ -27,8 +27,8 @@ export type CardProps = {
   warning: string
   /** 0 to 100, or null for no bar (a to-do). */
   priority: number | null
-  /** High, or a dialog is open: the bar takes the accent. */
-  isAccent: boolean
+  /** The bar's colour (draw.tsx barFill: red, amber, grey, or the accent for a dialog). */
+  fill?: string
   /** The tint under the pointer, in the hue of the card's section (draw.tsx TONES). */
   tint?: string
 }
@@ -84,7 +84,7 @@ const Card: ClientModule<CardProps, State> = (props, surface) => {
         {props.priority !== null && (
           <Box flexDirection="column" justifyContent="center" width={BAR_CELLS} height={1} flexShrink={0}>
             <Box width="100%" height="35%" backgroundColor={TRACK}>
-              <Box width={`${value}%`} height="100%" backgroundColor={props.isAccent ? ACCENT : BAR} />
+              <Box width={`${value}%`} height="100%" backgroundColor={props.fill ?? BAR} />
             </Box>
           </Box>
         )}

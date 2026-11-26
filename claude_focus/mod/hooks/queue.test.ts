@@ -116,7 +116,7 @@ test('a row goes by the name Claude Desktop shows, and says how long it has wait
   expect([q.need[0]?.name, q.need[0]?.waited]).toEqual(['Late check-out', 'čaka 2 h'])
   expect([q.todo[0]?.name, q.todo[0]?.waited]).toEqual(['invoices-9a', 'čaka 5 min'])
   expect(q.working[0]?.name).toBe('Linen order')
-  expect([en.waited(20_000), en.waited(90 * 60_000), en.waited(50 * HOUR)]).toEqual(['waits 1m', 'waits 1h', 'waits 2d'])
+  expect([en.waited(20_000), en.waited(90 * 60_000), en.waited(50 * HOUR)]).toEqual(['waiting 1m', 'waiting 1h', 'waiting 2d'])
   expect(sl.waited(50 * HOUR)).toBe('čaka 2 d')
 })
 

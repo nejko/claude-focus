@@ -102,7 +102,7 @@ const en: Texts = {
   kind: code => code,
   kicker: 'NEXT',
   goNow: 'Go',
-  waited: ms => `waits ${span(ms, 'm', 'h', 'd')}`,
+  waited: ms => `waiting ${span(ms, 'm', 'h', 'd')}`,
   priority: value => `priority ${value}`,
 }
 

@@ -52,7 +52,13 @@ export type Draw = {
   clients: boolean
 }
 
-const HIGH = 70 // a priority this high, or an open dialog, gets the accent
+// The bar's colour, as the focus screen has it: red from HIGH, amber from MID,
+// else grey; an open dialog the accent. A card that is high or shows a dialog
+// also gets the accent edge.
+const HIGH = 80
+const MID = 60
+const RED = '#e5484d'
+const AMBER = '#e2a336'
 const ACCENT = 'claude' // the theme's accent, on every surface
 const ACCENT_SVG = '#d97757' // the same, in a drawing (no theme keys there)
 const BAR_SVG = 'rgba(128, 128, 128, 0.6)' // greys that read on a light and a dark ground
@@ -79,13 +85,22 @@ const hasHover = (d: Draw) => d.surface === 'desktop' || d.surface === 'vscode'
 const isAccent = (row: { priority: number | null; hasDialog: boolean }) =>
   row.hasDialog || (row.priority ?? 0) >= HIGH
 
+/** The bar's fill: the accent for an open dialog, red when high, amber when
+ *  middling, else grey. */
+export const barFill = (priority: number | null, hasDialog: boolean) =>
+  hasDialog ? ACCENT_SVG : (priority ?? 0) >= HIGH ? RED : (priority ?? 0) >= MID ? AMBER : BAR_SVG
+
+/** The same on the terminal, as a theme colour (undefined: dim). */
+const barTone = (priority: number | null, hasDialog: boolean) =>
+  hasDialog ? ACCENT : (priority ?? 0) >= HIGH ? 'error' : (priority ?? 0) >= MID ? 'warning' : undefined
+
 /** A card's edge: the accent, else its section's hue (the terminal: its dim theme colour). */
 const edge = (d: Draw, accent: boolean, tone: Tone) =>
   accent ? ACCENT : d.surface === 'terminal' ? 'inactive' : TONES[tone].edge
 
 /** The priority as length: a thin bar filled from 0 to 100. A drawing where
  *  the surface has one, else five block characters. */
-export const bar = (d: Draw, priority: number | null, accent: boolean): RenderElement => {
+export const bar = (d: Draw, priority: number | null, hasDialog: boolean): RenderElement => {
   const { ui, t } = d
   const value = Math.max(0, Math.min(100, Math.round(priority ?? 0)))
   const { Svg } = ui
@@ -94,7 +109,7 @@ export const bar = (d: Draw, priority: number | null, accent: boolean): RenderEl
     const { width, height } = BAR
     const round = height / 2
     const filled = value === 0 ? 0 : Math.max(height, Math.round((width * value) / 100))
-    const fill = accent ? ACCENT_SVG : BAR_SVG
+    const fill = barFill(priority, hasDialog)
     const source =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
       `<rect width="${width}" height="${height}" rx="${round}" fill="${TRACK_SVG}"/>` +
@@ -104,9 +119,10 @@ export const bar = (d: Draw, priority: number | null, accent: boolean): RenderEl
     return <Svg source={source} alt={t.priority(value)} width={width} height={height} />
   }
   const cells = Math.round((value / 100) * CELLS)
+  const tone = barTone(priority, hasDialog)
 
   return (
-    <ui.Text color={accent ? ACCENT : undefined} dimColor={!accent}>
+    <ui.Text color={tone} dimColor={tone === undefined}>
       {'▰'.repeat(cells)}
       <ui.Text dimColor>{'▱'.repeat(CELLS - cells)}</ui.Text>
     </ui.Text>
@@ -172,14 +188,17 @@ const meta = (d: Draw, notes: readonly string[], warning: string | null = null) 
 const wakeUpNote = (d: Draw, row: NeedRow) =>
   row.wakeUp === null ? null : row.wakeUp === '' ? d.t.wakeUp : `${d.t.wakeUp}: ${row.wakeUp}`
 
+/** Under a card's request only what changes what the user does: an open
+ *  dialog, a login, a queued question, what a task waits for. Its kind
+ *  (decision, action, ...) is left out: the section and the colour say it. */
 const needNotes = (d: Draw, q: Queue, row: NeedRow) => [
-  d.t.kind(row.kind),
+  row.kind === 'login' ? d.t.kind('login') : '',
   row.hasDialog ? d.t.dialog : '',
   row.session === q.me ? d.t.me : '',
 ]
 
 const todoNotes = (d: Draw, q: Queue, row: TodoRow) => [
-  d.t.kind(row.kind),
+  row.kind === 'question' ? d.t.kind('question') : '',
   row.waitsFor === '' ? '' : d.t.waitsFor(row.waitsFor),
   row.session === q.me ? d.t.me : '',
 ]
@@ -199,6 +218,8 @@ type Item = {
   /** NEED YOU: its priority (null: none given); YOUR TO-DOS: undefined, no bar. */
   priority?: number | null
   accent: boolean
+  /** An open dialog: the bar takes the accent. */
+  hasDialog?: boolean
   /** Its section: the card's ground and edge. */
   tone: Tone
   verbs: readonly Action[]
@@ -241,7 +262,7 @@ const card = (d: Draw, item: Item) => {
             notes,
             warning: item.warning ?? '',
             priority: item.priority === undefined ? null : Math.round(item.priority ?? 0),
-            isAccent: accent,
+            fill: barFill(item.priority ?? null, item.hasDialog === true),
             tint: TONES[tone].tint,
           }}
         />
@@ -251,7 +272,7 @@ const card = (d: Draw, item: Item) => {
       </ui.Box>
     )
   }
-  const lead = item.priority === undefined ? null : bar(d, item.priority, accent)
+  const lead = item.priority === undefined ? null : bar(d, item.priority, item.hasDialog === true)
 
   return (
     <ui.Box {...frame} flexDirection="column" paddingX="sm" paddingY="xs" rowGap="xs">
@@ -429,7 +450,7 @@ export const band = (d: Draw, q: Queue, columns: number): RenderElement | null =
 
   return (
     <ui.Box flexDirection="row" alignItems="center" columnGap={1}>
-      {bar(d, top.priority, isAccent(top))}
+      {bar(d, top.priority, top.hasDialog)}
       <ui.Box {...SHRINK}>
         <ui.Text wrap="truncate-end">
           <ui.Text dimColor>{lead}</ui.Text>
