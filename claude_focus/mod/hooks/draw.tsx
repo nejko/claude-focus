@@ -219,6 +219,8 @@ type Item = {
   accent: boolean
   /** An open dialog: the bar takes the accent. */
   hasDialog?: boolean
+  /** 1 to 9: the key that presses its Go where the pane holds the keys. */
+  hotkey?: string
   /** Its section: the card's ground and edge. */
   tone: Tone
   verbs: readonly Action[]
@@ -294,7 +296,8 @@ const card = (d: Draw, item: Item) => {
         <ui.Box flexGrow={1} flexShrink={1}>
           {meta(d, item.notes, item.warning)}
         </ui.Box>
-        <ui.Button key={`go:${session}`} plain onPress={() => d.press('go', session)}>
+        <ui.Button key={`go:${session}`} plain {...(item.hotkey === undefined ? {} : { hotkey: item.hotkey })}
+          onPress={() => d.press('go', session)}>
           {`${t.goNow} →`}
         </ui.Button>
       </ui.Box>
@@ -375,10 +378,12 @@ export const pane = (d: Draw, q: Queue): RenderElement => {
       </ui.Box>
     )
   }
-  const need = q.need.map(row =>
-    card(d, { ...row, notes: needNotes(d, q, row), warning: wakeUpNote(d, row), accent: isAccent(row), tone: 'need', verbs: NEED_VERBS }))
-  const todo = q.todo.map(row =>
-    card(d, { ...row, notes: todoNotes(d, q, row), warning: null, accent: false, tone: 'todo', verbs: TODO_VERBS }))
+  // The cards in order, NEED YOU then YOUR TO-DOS: the first nine have the keys 1 to 9.
+  const key = (n: number) => (n < 9 ? { hotkey: String(n + 1) } : {})
+  const need = q.need.map((row, n) =>
+    card(d, { ...row, ...key(n), notes: needNotes(d, q, row), warning: wakeUpNote(d, row), accent: isAccent(row), tone: 'need', verbs: NEED_VERBS }))
+  const todo = q.todo.map((row, n) =>
+    card(d, { ...row, ...key(q.need.length + n), notes: todoNotes(d, q, row), warning: null, accent: false, tone: 'todo', verbs: TODO_VERBS }))
 
   return (
     <ui.Box flexDirection="column" rowGap="lg">
@@ -388,6 +393,11 @@ export const pane = (d: Draw, q: Queue): RenderElement => {
       {section(d, t.pending, q.counts.pending, q.pending.map(row => pendingRow(d, row)))}
       {section(d, t.working, q.counts.working, q.working.map(row => nameRow(d, row)))}
       {section(d, t.free, q.counts.free, q.free.map(row => nameRow(d, row)))}
+      {d.surface === 'terminal' && (
+        <ui.Text size="caption" dimColor>
+          {t.keys}
+        </ui.Text>
+      )}
     </ui.Box>
   )
 }

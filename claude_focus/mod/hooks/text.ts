@@ -46,6 +46,8 @@ export type Texts = {
   kicker: string
   /** A card's button that goes to its session. */
   goNow: string
+  /** The terminal's line on the keys under the pane. */
+  keys: string
   /** How long a row has waited for the user, from milliseconds. */
   waited: (ms: number) => string
   /** What the priority bar says to a reader that cannot see it. */
@@ -102,6 +104,7 @@ const en: Texts = {
   kind: code => code,
   kicker: 'NEXT',
   goNow: 'Go',
+  keys: 'Keys: ctrl+x tab or a click takes them into the queue · 1–9 go to that card · Tab and arrows move, Enter presses · Esc back to the prompt',
   waited: ms => `waiting ${span(ms, 'm', 'h', 'd')}`,
   priority: value => `priority ${value}`,
 }
@@ -163,6 +166,7 @@ const sl: Texts = {
   kind: code => KINDS_SL[code] ?? code,
   kicker: 'NASLEDNJA',
   goNow: 'Pojdi',
+  keys: 'Tipke: ctrl+x tab ali klik jih prestavi v vrsto · 1–9 pojdi na to kartico · Tab in puščice premik, Enter pritisk · Esc nazaj v poziv',
   waited: ms => `čaka ${span(ms, ' min', ' h', ' d')}`,
   priority: value => `prioriteta ${value}`,
 }

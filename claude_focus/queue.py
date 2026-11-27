@@ -157,12 +157,27 @@ def pending_of(state, s):
     return p if p and p.get("pid") in (None, s["pid"]) else None
 
 
+DESKTOP_ENTRYPOINT = "claude-desktop"  # as sessions.DESKTOP_ENTRYPOINT (this module does no I/O)
+
+
+def free_or_hidden(s):
+    """Where a session that needs nothing goes. FREE tells the user which
+    terminal sessions hold a terminal and memory, to close or reuse. A
+    Claude Desktop session holds neither, and nobody closes it from here:
+    under FREE they only piled up (2026-11-27, a tester: "it should just
+    disappear from the list"). It leaves the list until it works or needs
+    the user again; done (d, ✓) takes it away too."""
+    return "hidden" if s.get("entrypoint") == DESKTOP_ENTRYPOINT else "free"
+
+
 def classify(sessions, state, now, cfg):
-    """Returns dict with lists: need, todo, working, pending, free. `need` is
-    sorted, highest effective priority first; ties go to the longest wait.
-    `todo` (waits that left the user a task, and queued questions) is sorted
-    oldest first, after the questions whose waiting costs something."""
-    out = {"need": [], "todo": [], "working": [], "pending": [], "free": []}
+    """Returns dict with lists: need, todo, working, pending, free, hidden.
+    `need` is sorted, highest effective priority first; ties go to the
+    longest wait. `todo` (waits that left the user a task, and queued
+    questions) is sorted oldest first, after the questions whose waiting
+    costs something. `hidden` (no view shows it): Claude Desktop sessions
+    that would be free (free_or_hidden)."""
+    out = {"need": [], "todo": [], "working": [], "pending": [], "free": [], "hidden": []}
     now_ms = now.timestamp() * 1000
     for s in sessions:
         e = entry(state, s["key"])
@@ -228,7 +243,7 @@ def classify(sessions, state, now, cfg):
         # "Done" never hides an open question: it would never come back.
         if e.get("dismissed_stamp") == stamp and s["status"] != "waiting":
             item["why"] = lang.text("marked_done", cfg)
-            out["free"].append(item)
+            out[free_or_hidden(s)].append(item)
             continue
         until = e.get("snooze_until")
         if until and e.get("snooze_stamp") == stamp and now_ms < until:
@@ -272,11 +287,11 @@ def classify(sessions, state, now, cfg):
                 continue
             if nothing_needed(sc):
                 item["why"] = sc.get("ask") or lang.text("nothing_needed", cfg)
-                out["free"].append(item)
+                out[free_or_hidden(s)].append(item)
                 continue
             if seen_report(state, s, sc):
                 item["why"], item["seen"] = sc.get("ask") or lang.text("report_seen", cfg), True
-                out["free"].append(item)
+                out[free_or_hidden(s)].append(item)
                 continue
         # Not scored yet: under WORKING as "scoring" for a while, so it does not
         # jump into NEED YOU with an older state's priority and then leave. An

@@ -88,6 +88,23 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["sure"])
         self.assertEqual([i["s"]["sessionId"] for i in v["working"]], ["unsure"])
 
+    def test_a_desktop_session_that_needs_nothing_leaves_the_list(self):
+        # 2026-11-27, a tester: Claude Desktop sessions piled up under FREE, where a
+        # terminal session is listed to be closed or reused; "it should just disappear".
+        desk = dict(sess("desk", status="idle"), entrypoint="claude-desktop")
+        done = dict(sess("done", status="idle"), entrypoint="claude-desktop")
+        asks = dict(sess("asks", status="idle"), entrypoint="claude-desktop")
+        term = sess("term", status="idle")
+        v = self.classify([desk, done, asks, term], {
+            "desk": {"score": score(desk["statusSince"], 5, kind="nothing")},
+            "done": {"score": score(done["statusSince"], 60), "dismissed_stamp": done["statusSince"]},
+            "asks": {"score": score(asks["statusSince"], 60)},
+            "term": {"score": score(term["statusSince"], 5, kind="nothing")},
+        })
+        self.assertEqual([i["s"]["sessionId"] for i in v["free"]], ["term"])
+        self.assertEqual(sorted(i["s"]["sessionId"] for i in v["hidden"]), ["desk", "done"])
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["asks"])  # it comes back when it needs the user
+
     def test_an_unsure_score_of_a_shell_session_keeps_it_working(self):
         # 2026-11-26: a session waited for its build with its shells running; jev
         # said "action", level 3 at 62 %, confidence 0.24, and the line read

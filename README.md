@@ -229,7 +229,9 @@ The sections, top to bottom:
 - FREE: nothing is needed; you can close or reuse the terminal. A session
   that only reported (kind info) comes here by itself once you have been in
   its pane after it answered (`seen`); `d` (done) sends any other here until
-  it changes.
+  it changes. A Claude Desktop session holds no terminal, so it does not show
+  here: when it needs nothing (or you mark it done) it leaves the list, and it
+  comes back when it works or needs you again.
 - AVAILABLE TERMINALS: free panes, ready for a new session (see "Free
   terminals").
 

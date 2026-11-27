@@ -39,11 +39,15 @@ until the pointer is over a card is not possible in Claude Desktop 6.28899,
 which does not apply a Box's `hover`.
 
 Type `/claude-focus` (or `/queue`) to open the pane. (`/focus` is a command of
-Claude Code's own.) Where a pane opens beside the conversation (the desktop
-app, the terminal in fullscreen), the plugin opens it by itself once per
-session. In the desktop app it starts small, as a widget that shows how many
-sessions need you and which one is next; expand it to see the rows and their
-buttons.
+Claude Code's own.) In the desktop app, where a pane opens beside the
+conversation, the plugin opens it by itself once per session. It starts
+small, as a widget that shows how many sessions need you and which one is
+next; expand it to see the rows and their buttons. A terminal session never
+opens it by itself: the terminal has the claude-focus screen. Opened there
+with `/claude-focus`, the pane takes the keys: 1 to 9 go to the first nine
+cards (NEED YOU, then YOUR TO-DOS), Tab and the arrows move, Enter presses,
+Esc goes back to the prompt, and ctrl+x tab or a click takes the keys into
+the pane again. A line under the pane says so.
 
 **The row above the prompt.** While another session needs you, one line
 names it, with a button that goes there:

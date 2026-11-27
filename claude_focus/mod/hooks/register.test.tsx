@@ -769,17 +769,41 @@ test('the pane opens by itself only where the surface docks it as a sidebar', as
     await inline.unmount()
   }
 
-  for (const surface of SURFACES) {
-    const docked = await $.ui.mount({ ...BAND, surface, viewport: { columns: 160, rows: 50, isFullscreen: true } })
+  // The terminal has the claude-focus screen: it opens nothing by itself, also where it docks
+  // panes (2026-11-27); /claude-focus opens it there.
+  const term = await $.ui.mount({ ...BAND, surface: 'terminal', viewport: { columns: 160, rows: 50, isFullscreen: true } })
+  await clock.settle()
+  await clock.advance(2 * TICK)
+  expect(opened).toHaveLength(0)
+  await term.unmount()
 
-    await clock.settle()
-    // Once per session, as a widget where the surface has widgets (the
-    // terminal has none and docks it in full).
-    expect(opened).toEqual([{ id: 'queue', title: 'claude-focus', placement: 'widget' }])
-    await clock.advance(2 * TICK)
-    expect(opened).toHaveLength(1)
-    await docked.unmount()
-  }
+  const docked = await $.ui.mount({ ...BAND, surface: 'desktop', viewport: { columns: 160, rows: 50, isFullscreen: true } })
+  await clock.settle()
+  // Once per session, as a widget where the surface has widgets.
+  expect(opened).toEqual([{ id: 'queue', title: 'claude-focus', placement: 'widget' }])
+  await clock.advance(2 * TICK)
+  expect(opened).toHaveLength(1)
+  await docked.unmount()
+})
+
+test('on the terminal the cards go by the keys 1 to 9, and a line says how', async ($, on) => {
+  const { ran } = world(on, { [QUEUE]: queueFile() })
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  // NEED YOU first, then YOUR TO-DOS: notes 1, site 2, the offer 3.
+  expect((await ui.find({ key: `go:${NOTES}` }))?.props?.hotkey).toBe('1')
+  expect((await ui.find({ key: `go:${ME}` }))?.props?.hotkey).toBe('2')
+  expect((await ui.find({ key: `go:${OFFER}` }))?.props?.hotkey).toBe('3')
+  expect(await ui.find({ type: 'Text', text: /^Keys: ctrl\+x tab/ })).toBeDefined()
+  ran.length = 0
+  await ui.press({ key: `go:${OFFER}` })
+  expect(ran).toEqual([['claude-focus', 'go', OFFER]])
+  await ui.unmount()
+
+  const desk = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await desk.find({ type: 'Text', text: /^Keys:/ })).toBeUndefined() // the desktop app is clicked
+  await desk.unmount()
 })
 
 test('a pane the desktop app shows as a widget draws a glance without buttons', async ($, on) => {

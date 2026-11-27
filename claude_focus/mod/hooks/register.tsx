@@ -313,7 +313,10 @@ const notice = (
 ) => {
   self.surface = e.surface
 
-  if (e.viewport?.isFullscreen === true && !self.isSidebar) {
+  // Not on the terminal: it has the claude-focus screen, and a pane that came
+  // by itself there left a tester not knowing how to use it (2026-11-27);
+  // /claude-focus opens it with the keys in it.
+  if (e.viewport?.isFullscreen === true && !self.isSidebar && e.surface !== 'terminal') {
     self.isSidebar = true
 
     // A render cannot write `$.state`, so the pane opens from a timer. The
