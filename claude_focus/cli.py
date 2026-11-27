@@ -389,7 +389,8 @@ def cmd_pending(argv):
                 if needs_from else "shows under YOUR TO-DOS")
         print(f"Pending: {sess.get('name')} {when} in {user}'s queue with your "
               f"request ({a.needs!r}) until they mark it done. claude-focus wakes it "
-              + " or ".join(parts) + ", with a message in its prompt.")
+              + " or ".join(parts) + ", with a message in its prompt. Say this request in your final "
+              f"message as the step that waits on {user}; do not write that nothing is needed from them.")
     else:
         print(f"Pending: {sess.get('name')} leaves {user}'s queue. claude-focus wakes it "
               + " or ".join(parts) + ", with a message in its prompt.")

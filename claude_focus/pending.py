@@ -97,7 +97,22 @@ def set_pending(sess, until_ms, check, every_min, note, needs="", needs_auto=Fal
         "needs_auto": needs_auto, "needs_from": needs_from,
         "armed_stamp": None, "last_check": None, "last_rc": None, "last_out": "",
     }
-    store.update_state(lambda st: st.setdefault("pending", {}).__setitem__(sess["sessionId"], record))
+    sid = sess["sessionId"]
+
+    def fn(st):
+        st.setdefault("pending", {})[sid] = record
+        # Since when the session has asked the user for something (state
+        # "needs_since"): a session sets its wait again with the same request
+        # after every turn, and the user's typing ends a wait, so the to-do's
+        # age started over each time (one open since 09:01 showed 1h30m at
+        # 17:35, 2026-11-27). A wait without a request, or the user's done
+        # (d), ends it.
+        since = st.setdefault("needs_since", {})
+        if needs and not needs_auto:
+            since.setdefault(sid, record["set_at"])
+        else:
+            since.pop(sid, None)
+    store.update_state(fn)
     return record
 
 

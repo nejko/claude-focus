@@ -2017,6 +2017,7 @@ class App:
                 rec = st.get("pending", {}).get(sid)
                 if rec:
                     rec["needs_done"] = True
+                (st.get("needs_since") or {}).pop(sid, None)
             store.update_state(fn)
             text = f"{name}: your part is done. It still waits for: {item.get('why')}."
             self.flash(text)
@@ -2327,7 +2328,7 @@ class App:
                             else f"{dim}costly from {fmt_when(a['costly_after'])}{R}")
         elif sec == "todo":
             lead, age, kind = f"{fg(acc)}☐{R}", fmt_wait(item["waited_h"]), "your task"
-            text = item["needs"] + f"{dim}  ·  then it waits for: {item.get('why', '')} "\
+            text = item["needs"] + f"{dim}  ·  then waiting for: {item.get('why', '')} "\
                                    f"(wakes {fmt_when(item['wake'])}){R}"
         elif sec == "pending":
             p, e = item.get("pending"), item["e"]

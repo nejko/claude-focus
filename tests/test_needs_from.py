@@ -56,6 +56,23 @@ class NeedsFromTest(unittest.TestCase):
         pend.set_pending(SESS, int(NOW_MS) + 86_400_000, None, 60, "the payments", "Send the draft")
         self.assertEqual([i["needs"] for i in self.view()["todo"]], ["Send the draft"])
 
+    def test_a_request_set_again_keeps_its_age(self):
+        # 2026-11-27: a session set its wait again after each turn with the same
+        # request, and the user's typing ended the wait once; the to-do open since
+        # 09:01 showed 1h30m at 17:35.
+        until = int(NOW_MS) + 86_400_000
+        first = NOW_MS - 8 * 3.6e6
+        with mock.patch("time.time", return_value=first / 1000):
+            pend.set_pending(SESS, until, None, 60, "the import", "Pick the edition")
+        store.update_state(lambda st: st["pending"].pop("s1"))  # the user typed: the wait ended
+        pend.set_pending(SESS, until, None, 60, "the import", "Pick the edition of the series")
+        (item,) = self.view()["todo"]
+        self.assertGreater(item["waited_h"], 7.9)
+        pend.set_pending(SESS, until, None, 60, "the import")  # no request any more: the age ends
+        pend.set_pending(SESS, until, None, 60, "the import", "Send the draft")
+        (item,) = self.view()["todo"]
+        self.assertLess(item["waited_h"], 1)
+
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(pend, "own_session", return_value=dict(SESS)), \

@@ -154,7 +154,7 @@ class LayoutTest(unittest.TestCase):
         line = ANSI.sub("", self.app.row("todo", item, 300))
         self.assertIn("vendor-mail", line)
         self.assertIn("Review and send the draft", line)
-        self.assertIn("then it waits for: the CSV export", line)
+        self.assertIn("then waiting for: the CSV export", line)
 
     def test_todos_have_their_own_section_and_are_selected_only_after_need_you(self):
         todo = dict(need("partner-call", "x"), needs="Accept the invitation", pending={"until": STAMP},

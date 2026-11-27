@@ -228,6 +228,9 @@ def classify(sessions, state, now, cfg):
             if needs and not snoozed and not later:
                 item["needs"] = needs
                 item["eff"], item["base"], item["waited_h"] = effective(s, e, now, cfg)
+                asked = (state.get("needs_since") or {}).get(s["sessionId"])
+                if asked:  # the same request, set again after each turn (pending.set_pending)
+                    item["waited_h"] = max(item["waited_h"], (now_ms - asked) / 3.6e6)
                 out["todo"].append(item)
                 continue
             if needs and snoozed:  # back at the snooze time, or when the wait wakes it
