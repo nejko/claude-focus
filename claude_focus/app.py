@@ -673,8 +673,9 @@ class App:
             if result:
                 store.update_state(lambda st: st["sessions"].setdefault(key, {}).__setitem__("score", result))
                 line = f" + {result['ask_model']} ${result['ask_cost_usd']:.4f}" if "ask_model" in result else ""
+                now_flag = {True: "; needed now", False: "; nothing needed now"}.get(result.get("ask_needed_now"), "")
                 store.log(f"scored {s.get('name')}: {result['priority']} {result['kind']} {result['ask']}"
-                          f" (${result.get('cost_usd') or 0:.4f}{line})")
+                          f" (${result.get('cost_usd') or 0:.4f}{line}{now_flag})")
                 costs.record(s.get("name"), result.get("model"), result.get("cost_usd"))
                 if "ask_model" in result:
                     costs.record(s.get("name"), result["ask_model"], result["ask_cost_usd"])
