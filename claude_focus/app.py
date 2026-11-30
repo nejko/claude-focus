@@ -931,14 +931,21 @@ class App:
         local = desktop.session_id(s)
         return bool(local) and desktop.focused_at().get(local, 0) > ms
 
+    def _desktop_front(self, s):
+        """True while Claude Desktop shows this session (desktop.front_session)."""
+        local = desktop.session_id(s)
+        return bool(local) and local == desktop.front_session()
+
     def _answer_seen(self, s, sid, p):
         """The automatic to-do "read its answer" (pend.READ_ANSWER) is done
         once the user's keys are in the session's pane after the turn ended,
         or, for a session in Claude Desktop, once the app had it in front
-        after the turn ended."""
+        after the turn ended, or while the app shows it as the turn ends: the
+        user who watched the answer come had the to-do until they went to
+        another session and back (the twin's test, 2026-11-30)."""
         if not p.get("needs_auto") or p.get("needs_done") or not q.turn_ended(s):
             return
-        if not (self._user_in(s) or self._focused_after(s, s["statusSince"])):
+        if not (self._user_in(s) or self._focused_after(s, s["statusSince"]) or self._desktop_front(s)):
             return
 
         def fn(st):

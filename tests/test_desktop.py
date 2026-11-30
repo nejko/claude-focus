@@ -670,12 +670,28 @@ class DesktopSeenTest(unittest.TestCase):
         p = {"pid": 1, "until": STAMP * 2, "needs": pend.READ_ANSWER, "needs_auto": True, "needs_done": False}
         store.update_state(lambda st: st.setdefault("pending", {}).__setitem__("d", dict(p)))
         s = row("d")
-        self.focus = {LOCAL: STAMP - 1000}  # in front before the turn ended
+        # In front before the turn ended, then the user opened another session: not seen.
+        self.focus = {LOCAL: STAMP - 1000, "local_other": STAMP - 500}
         self.app._answer_seen(s, "d", p)
         self.assertFalse(store.load_state()["pending"]["d"]["needs_done"])
-        self.focus = {LOCAL: STAMP + 1000}  # opened after it
+        self.focus = {LOCAL: STAMP + 1000, "local_other": STAMP - 500}  # opened after it
         self.app._answer_seen(s, "d", p)
         self.assertTrue(store.load_state()["pending"]["d"]["needs_done"])
+
+    def test_read_its_answer_is_done_while_the_app_shows_it(self):
+        # The twin's test, 2026-11-30: the user watched the answer come in the session
+        # the app showed, and the to-do stayed until they went elsewhere and back.
+        p = {"pid": 1, "until": STAMP * 2, "needs": pend.READ_ANSWER, "needs_auto": True, "needs_done": False}
+        store.update_state(lambda st: st.setdefault("pending", {}).__setitem__("d", dict(p)))
+        self.focus = {LOCAL: STAMP - 1000, "local_other": STAMP - 5000}  # shown since before the turn ended
+        self.app._answer_seen(row("d"), "d", p)
+        self.assertTrue(store.load_state()["pending"]["d"]["needs_done"])
+
+    def test_the_session_the_app_shows(self):
+        self.focus = {"local_a": 1000, "local_b": 2000}
+        self.assertEqual(desktop.front_session(), "local_b")
+        self.focus = {}
+        self.assertIsNone(desktop.front_session())
 
 
 if __name__ == "__main__":

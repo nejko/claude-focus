@@ -169,6 +169,16 @@ def focused_at():
     return found
 
 
+def front_session():
+    """Desktop's id of the session the app shows now: the one it had in front
+    last (the newest lastFocusedAt of its records), or None. The app writes
+    the time when the user opens a session, not while it stays shown, so the
+    one shown keeps the newest time. A page of the app that is no session
+    (a new session's page, settings) leaves it as it was."""
+    focused = focused_at()
+    return max(focused, key=focused.get) if focused else None
+
+
 def titles():
     """Desktop's id of each session -> the title its sidebar shows, for the
     sessions that have one."""

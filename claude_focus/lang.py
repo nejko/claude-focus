@@ -109,6 +109,11 @@ TEXTS = {
     "snoozed_until": {"en": "snoozed until {when}", "sl": "odloženo do {when}"},
     "waits_check": {"en": "waits for a check", "sl": "čaka na preverjanje"},
     "waits": {"en": "waits", "sl": "čaka"},
+    # the queue's sections as the user reads them (the mod's pane, text.ts), in what
+    # claude-focus pending and ask print: a session that names them uses these words
+    "sec_need": {"en": "NEED YOU", "sl": "ČAKAJO NATE"},
+    "sec_todo": {"en": "YOUR TO-DOS", "sl": "TVOJE NALOGE"},
+    "sec_pending": {"en": "PENDING", "sl": "ČAKAJO"},
     "snoozed": {"en": "snoozed", "sl": "odloženo"},
     "marked_done": {"en": "you marked it done", "sl": "označeno kot opravljeno"},
     "waits_until_then": {"en": "waits until then", "sl": "čaka do takrat"},

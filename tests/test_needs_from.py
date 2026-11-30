@@ -93,6 +93,15 @@ class NeedsFromTest(unittest.TestCase):
         self.assertIn("goes with --needs", self.run_cli("--until", "+1d", "--needs-from", "+2h"))
         self.assertIn("future time", self.run_cli("--until", "+1d", "--needs", "x", "--needs-from", "soon"))
 
+    def test_the_sections_by_the_names_the_user_reads(self):
+        # 2026-11-30: with "language": "sl" a session translated YOUR TO-DOS by itself
+        # ("VAŠE OBVEZNOSTI") while the pane says TVOJE NALOGE.
+        self.assertIn("shows under YOUR TO-DOS", self.run_cli("--until", "+1d", "--needs", "Send the draft"))
+        with mock.patch.dict(store.DEFAULT_CONFIG, {"language": "sl"}):
+            out = self.run_cli("--until", "+1d", "--needs", "Pošlji osnutek", "--needs-from", "+2h")
+        self.assertIn("stays under ČAKAJO until", out)
+        self.assertIn("then shows under TVOJE NALOGE", out)
+
 
 if __name__ == "__main__":
     unittest.main()

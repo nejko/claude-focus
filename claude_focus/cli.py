@@ -300,7 +300,7 @@ def cmd_ask(argv):
     user = store.user()
     if old:
         print(f"{old['id']} is dropped: \"{old['questions'][0]['question'][:120]}\"")
-    print(f"Queued {rec['id']}: it shows under YOUR TO-DOS in {user}'s queue"
+    print(f"Queued {rec['id']}: it shows under {lang.text('sec_todo')} in {user}'s queue"
           + (", first among them from " + pend.fmt_ms(costly) if costly else "")
           + ". Work on, or end your turn; a pending wait still wakes you. When "
           f"{user} comes to it, claude-focus types {asks.PREFIX} into this session: then ask it with "
@@ -382,11 +382,12 @@ def cmd_pending(argv):
     user = store.user()
     if auto:
         print(f"Pending: {why}, so {sess.get('name')} shows under "
-              f"YOUR TO-DOS in their queue ({needs!r}) until they look at the session; then it leaves "
+              f"{lang.text('sec_todo')} in their queue ({needs!r}) until they look at the session; then it leaves "
               "their queue. claude-focus wakes it " + " or ".join(parts) + ", with a message in its prompt.")
     elif a.needs:
-        when = (f"stays under PENDING until {pend.fmt_ms(needs_from)}, then shows under YOUR TO-DOS"
-                if needs_from else "shows under YOUR TO-DOS")
+        todo = lang.text("sec_todo")
+        when = (f"stays under {lang.text('sec_pending')} until {pend.fmt_ms(needs_from)}, then shows under {todo}"
+                if needs_from else f"shows under {todo}")
         print(f"Pending: {sess.get('name')} {when} in {user}'s queue with your "
               f"request ({a.needs!r}) until they mark it done. claude-focus wakes it "
               + " or ".join(parts) + ", with a message in its prompt. Say this request in your final "
