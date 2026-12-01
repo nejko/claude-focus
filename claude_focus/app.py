@@ -1574,14 +1574,23 @@ class App:
     def select(self, ref):
         """Select the row of the session that ref names: its session id, the
         start of it (6 characters or more), or its name. Returns None, or why
-        not; `claude-focus go|done|snooze <session>` name a row this way."""
-        rows = [i["s"] for sec, i in self.rows() if sec != "terminals"]
+        not; `claude-focus go|done|snooze <session>` name a row this way.
+        A Claude Desktop session that needs nothing is in no section of the
+        list (queue.free_or_hidden); named, it is found too, and shown under
+        FREE in this process, so go goes there (2026-12-01: go to a test
+        session that needed nothing ended with "no session")."""
+        hidden = (self.view or {}).get("hidden") or []
+        rows = [i["s"] for sec, i in self.rows() if sec != "terminals"] + [i["s"] for i in hidden]
         hits = [s for s in rows if s["sessionId"] == ref] or \
                [s for s in rows if len(ref) >= 6 and s["sessionId"].startswith(ref)] or \
                [s for s in rows if s.get("name") == ref]
         if len(hits) != 1:
             return (f"no session {ref!r} in the queue" if not hits else
                     f"{len(hits)} sessions match {ref!r}: name it by its session id")
+        item = next((i for i in hidden if i["s"] is hits[0]), None)
+        if item is not None:
+            self.view["hidden"] = [i for i in hidden if i is not item]
+            self.view.setdefault("free", []).append(item)
         self.sel = hits[0]["key"]
         return None
 

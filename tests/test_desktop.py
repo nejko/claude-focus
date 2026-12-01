@@ -420,6 +420,20 @@ class SelectTest(unittest.TestCase):
             self.assertIsNone(self.app.select(ref), ref)
             self.assertEqual(self.app.sel, key)
 
+    def test_a_desktop_session_that_needs_nothing_is_found_too(self):
+        # It is in no section of the list (queue.free_or_hidden), but go names it.
+        quiet = row("9a9a9a9a-0000-1111", pid=4, name="quiet")
+        stamp = quiet["statusSince"]
+        store.update_state(lambda st: st.setdefault("sessions", {}).__setitem__(
+            quiet["key"], {"score": {"priority": 3, "kind": "nothing", "ask": "", "scored_for": stamp}}))
+        self.app.sessions = self.app.sessions + [quiet]
+        self.app.view = q.classify(self.app.sessions, store.load_state(), dt.datetime.now(), self.app.cfg)
+        self.app.view["terminals"] = []
+        self.assertEqual([i["s"]["name"] for i in self.app.view["hidden"]], ["quiet"])
+        self.assertIsNone(self.app.select("quiet"))
+        sec, item = self.app.selected()
+        self.assertEqual((sec, item["s"]["name"]), ("free", "quiet"))
+
     def test_not_by_a_short_start_an_unknown_or_a_shared_name(self):
         self.assertIn("no session 'c83a'", self.app.select("c83a"))
         self.assertIn("no session 'nobody'", self.app.select("nobody"))
