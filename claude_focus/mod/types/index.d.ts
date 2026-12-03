@@ -20,6 +20,8 @@ export type NeedRow = {
   wakeUp: string | null
   /** How long it has waited for the user, as text ('' when the file does not say). */
   waited: string
+  /** A session of Claude Desktop that does not run now; opening it starts it. */
+  isDormant?: true
 }
 
 /** A row of YOUR TO-DOS. */
@@ -32,6 +34,8 @@ export type TodoRow = {
   waitsFor: string
   /** How long it has waited for the user, as text ('' when the file does not say). */
   waited: string
+  /** A session of Claude Desktop that does not run now; opening it starts it. */
+  isDormant?: true
 }
 
 /** A row of PENDING. `when` is the wake time as text, in local time. */

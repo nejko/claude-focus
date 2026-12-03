@@ -637,20 +637,26 @@ class DesktopRecordsTest(unittest.TestCase):
 
     real_folders = staticmethod(desktop.app_folders)  # setUp replaces it
 
+    def real(self):
+        """The real folders: without the tests' scratch folder (_env)."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_FOCUS_DESKTOP_DATA"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            return type(self).real_folders()
+
     def test_where_the_app_keeps_them_on_windows(self):
         # The Store (MSIX) app's folder, and an installer's app's folder.
         local, roaming = tempfile.mkdtemp(), tempfile.mkdtemp()
         os.makedirs(os.path.join(local, "Claude-Data", "claude_pzs8sxrjxfjjc"))
         with mock.patch.object(system, "WINDOWS", True), \
                 mock.patch.dict(os.environ, {"LOCALAPPDATA": local, "APPDATA": roaming}):
-            self.assertEqual(type(self).real_folders(),
+            self.assertEqual(self.real(),
                              [os.path.join(local, "Claude-Data", "claude_pzs8sxrjxfjjc"), os.path.join(roaming, "Claude")])
 
     def test_where_the_app_keeps_them_on_a_mac(self):
         with mock.patch.object(system, "WINDOWS", False), mock.patch.object(desktop.sys, "platform", "darwin"):
-            self.assertEqual(type(self).real_folders(), [os.path.expanduser("~/Library/Application Support/Claude")])
+            self.assertEqual(self.real(), [os.path.expanduser("~/Library/Application Support/Claude")])
         with mock.patch.object(system, "WINDOWS", False), mock.patch.object(desktop.sys, "platform", "linux"):
-            self.assertEqual(type(self).real_folders(), [])
+            self.assertEqual(self.real(), [])
 
 
 class DesktopSeenTest(unittest.TestCase):
@@ -706,6 +712,151 @@ class DesktopSeenTest(unittest.TestCase):
         self.assertEqual(desktop.front_session(), "local_b")
         self.focus = {}
         self.assertIsNone(desktop.front_session())
+
+
+class DormantTest(unittest.TestCase):
+    """Claude Desktop 18 starts a session's process only when it is opened or
+    typed into. After the app or the computer started again its sessions did
+    not run, and claude-focus dropped their waits and lost them from the queue
+    (the twin's test, 2026-12-03). Now such a session stays as a row without a
+    process (desktop.dormant_rows), keeps its wait, and its wake-up opens it."""
+
+    def setUp(self):
+        scratch_store(self)
+        self.dir = tempfile.mkdtemp()
+        p = mock.patch.object(desktop, "app_folders", return_value=[self.dir])
+        p.start()
+        self.addCleanup(p.stop)
+        desktop._records.clear()
+        self.addCleanup(desktop._records.clear)
+        self.app = appmod.App(desktop.Bridge(), passive=True)
+        sleep = mock.patch.object(appmod.asyncio, "sleep", mock.AsyncMock())
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def log(self):
+        with open(store.LOG, encoding="utf-8") as f:
+            return f.read()
+
+    def record(self, cli, local, title="", archived=False, cwd="C:/w/razno"):
+        folder = os.path.join(self.dir, "claude-code-sessions", "acc", "org")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{local}.json"), "w", encoding="utf-8") as f:
+            json.dump({"sessionId": local, "cliSessionId": cli, "title": title, "cwd": cwd,
+                       "lastFocusedAt": STAMP, "isArchived": archived}, f)
+
+    def test_the_rows_of_sessions_that_do_not_run(self):
+        now = STAMP + 3600_000
+        need = {"priority": 60, "kind": "decision", "ask": "Fiddler?", "scored_for": STAMP - 5, "scored_at": now - 1000}
+        old = dict(need, scored_at=now - 9 * 86_400_000)
+        nothing = dict(need, kind="nothing")
+        self.record("waits-1", "local_w1", "Waits")
+        self.record("needs-1", "local_n1", "Analiza vsebine diska")
+        self.record("runs-1", "local_r1")
+        self.record("arch-1", "local_a1", archived=True)
+        self.record("old-1", "local_o1")
+        self.record("free-1", "local_f1")
+        self.record("done-1", "local_d1")
+        store.update_state(lambda st: (
+            st.setdefault("pending", {}).update({"waits-1": {"pid": None, "until": now, "set_at": STAMP},
+                                                 "arch-1": {"pid": None, "until": now}}),
+            st["sessions"].update({"needs-1": {"score": need}, "old-1": {"score": old}, "free-1": {"score": nothing},
+                                   "done-1": {"score": need, "dismissed_stamp": STAMP - 5}})))
+        rows = desktop.dormant_rows(store.load_state(), [row("runs-1")], now)
+        by = {r["sessionId"]: r for r in rows}
+        self.assertEqual(sorted(by), ["needs-1", "waits-1"])
+        self.assertEqual((by["needs-1"]["name"], by["needs-1"]["hostSessionId"], by["needs-1"]["statusSince"]),
+                         ("Analiza vsebine diska", "local_n1", STAMP - 5))  # its score still applies
+        self.assertTrue(by["waits-1"]["dormant"] and by["waits-1"]["pid"] is None)
+        self.assertEqual(by["waits-1"]["name"], "Waits")
+        # In the queue: the one that needs the user under NEED YOU, the waiting one under PENDING.
+        state = store.load_state()
+        v = q.classify(rows, state, dt.datetime.fromtimestamp(now / 1000), self.app.cfg)
+        self.assertEqual([i["s"]["sessionId"] for i in v["need"]], ["needs-1"])
+        self.assertEqual([i["s"]["sessionId"] for i in v["pending"]], ["waits-1"])
+
+    def test_its_wait_and_question_are_kept(self):
+        self.record("d", LOCAL, "notes")
+        store.update_state(lambda st: (
+            st.setdefault("pending", {}).__setitem__("d", {"pid": 4242, "until": STAMP * 2, "note": "perm"}),
+            st.setdefault("asks", {}).__setitem__("d", {"id": "q1", "pid": 4242, "questions": [{"question": "X?"}]})))
+        self.app.sessions = desktop.dormant_rows(store.load_state(), [])
+        with mock.patch.object(appmod, "_pid_alive", return_value=False):
+            asyncio.run(self.app.pending_tick(store.load_state()))
+        st = store.load_state()
+        self.assertEqual((st["pending"]["d"]["pid"], st["asks"]["d"]["pid"]), (None, None))  # the next process takes them
+        self.assertIn("kept: it does not run in Claude Desktop", self.log())
+        # The process that runs it next has the wait.
+        self.app.sessions = [row("d", pid=777)]
+        with mock.patch.object(appmod, "_pid_alive", return_value=False):
+            asyncio.run(self.app.pending_tick(store.load_state()))
+        self.assertIn("d", store.load_state()["pending"])
+
+    def wake(self, alive_after=1, app_open=True, front="local_other"):
+        self.record("d", LOCAL, "notes")
+        s = desktop.dormant_rows(store.load_state() | {"pending": {"d": {"until": 1}}}, [])[0]
+        calls = {"n": 0}
+
+        def alive(sid, now_ms=None):
+            calls["n"] += 1
+            if calls["n"] >= alive_after:
+                beat("d")
+                return True
+            return False
+        with mock.patch.object(desktop, "go", return_value=(True, "")) as go, \
+                mock.patch.object(desktop, "app_open", return_value=app_open), \
+                mock.patch.object(desktop, "front_session", return_value=front), \
+                mock.patch.object(desktop, "mod_alive", side_effect=alive):
+            asyncio.run(self.app._wake_dormant(s, {"until": STAMP, "note": "perm"}, "time"))
+        return go, store.load_state()["sessions"]["d"]["woke"]
+
+    def test_its_wake_up_opens_it_and_goes_back(self):
+        go, woke = self.wake(alive_after=3)
+        self.assertEqual([c.args[0] for c in go.call_args_list], [LOCAL, "local_other"])  # opened, then back
+        self.assertTrue(woke["delivered"] and woke["dormant"])
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
+        self.assertIn("so it was opened; message sent; the session that was in front is open again", self.log())
+
+    def test_with_the_app_closed_it_stays_on_the_woken_session(self):
+        go, woke = self.wake(app_open=False)
+        self.assertEqual([c.args[0] for c in go.call_args_list], [LOCAL])
+
+    def test_a_session_that_does_not_start_shows_its_wake_up_as_not_sent(self):
+        go, woke = self.wake(alive_after=10_000)
+        self.assertFalse(woke["delivered"])
+        self.assertIn("did not start in Claude Desktop", woke["why_not"])
+        self.assertIsNone(inbox("d"))
+        # Once it runs (the user opened it), the late wake-up goes.
+        beat("d")
+        self.app.sessions = [row("d", statusSince=STAMP + 999_999)]
+        asyncio.run(self.app.retry_wakeups(store.load_state()))
+        self.assertTrue(inbox("d").startswith(pend.WAKE_PREFIX))
+        self.assertTrue(store.load_state()["sessions"]["d"]["woke"]["delivered"])
+
+    def test_fire_takes_the_wait_and_wakes_it_in_the_background(self):
+        self.record("d", LOCAL, "notes")
+        store.update_state(lambda st: st.setdefault("pending", {}).__setitem__("d", {"pid": None, "until": 1}))
+        s = desktop.dormant_rows(store.load_state(), [])[0]
+        with mock.patch.object(self.app, "_spawn") as spawn, \
+                mock.patch.object(self.app, "_guard", side_effect=lambda name, coro: coro):
+            asyncio.run(self.app.fire(s, {"until": 1, "note": "perm"}, "time"))
+        spawn.assert_called_once()
+        spawn.call_args.args[0].close()  # the coroutine that would run
+        self.assertNotIn("d", store.load_state().get("pending") or {})  # no second wake-up on the next poll
+
+    def test_a_question_goes_once_the_session_runs(self):
+        self.record("d", LOCAL, "notes")
+        rec = asks.put({"sessionId": "d", "pid": None, "name": "notes"}, [{"question": "Ena ali dva?", "options": []}])
+        s = desktop.dormant_rows(store.load_state(), [])[0]
+        with mock.patch.object(desktop, "go", return_value=(True, "")):
+            asyncio.run(self.app.go_desktop(s, LOCAL, rec))
+        self.assertIn("pass_on", store.load_state()["asks"]["d"])
+        self.assertIsNone(inbox("d"))
+        beat("d")
+        self.app.sessions = [row("d")]
+        self.app._pass_on_asks(store.load_state())
+        self.assertIn("Ena ali dva?", inbox("d"))
+        self.assertNotIn("d", store.load_state().get("asks") or {})
 
 
 if __name__ == "__main__":

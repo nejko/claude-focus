@@ -58,6 +58,7 @@ def row(sec, item, host, now_ms, named=None):
     if desk:
         out["link"] = desktop.link(desk)
         out["title"] = desktop.sidebar_name(desk, s.get("cwd"), named or {})
+    _put(out, dormant=s.get("dormant"))  # a Claude Desktop session that does not run now (desktop.dormant_rows)
     if sec == "need":
         out.update(kind=sc.get("kind") or "", text=sc.get("ask") or "", priority=round(item["eff"], 1),
                    base=item["base"], waiting_since=s["statusSince"], scored=bool(sc))

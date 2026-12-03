@@ -15,6 +15,8 @@ export type Texts = {
   /** Marks on a row. */
   me: string
   dialog: string
+  /** A Claude Desktop session that does not run now. */
+  dormant: string
   wakeUp: string
   waitsFor: (what: string) => string
   /** Under an empty NEED YOU. */
@@ -79,6 +81,7 @@ const en: Texts = {
   snooze: '+1h',
   me: 'this session',
   dialog: 'dialog open',
+  dormant: 'not running',
   wakeUp: 'wake-up not sent',
   waitsFor: what => `waiting for ${what}`,
   nothing: 'Nothing needs you now.',
@@ -141,6 +144,7 @@ const sl: Texts = {
   snooze: '+1 h',
   me: 'ta seja',
   dialog: 'odprt dialog',
+  dormant: 'ne teče',
   wakeUp: 'bujenje ni poslano',
   waitsFor: what => `čaka na: ${what}`,
   nothing: 'Nič te ne potrebuje.',

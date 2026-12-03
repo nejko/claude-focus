@@ -193,11 +193,13 @@ const wakeUpNote = (d: Draw, row: NeedRow) =>
 const needNotes = (d: Draw, q: Queue, row: NeedRow) => [
   row.kind === 'login' ? d.t.kind('login') : '',
   row.hasDialog ? d.t.dialog : '',
+  row.isDormant ? d.t.dormant : '',
   row.session === q.me ? d.t.me : '',
 ]
 
 const todoNotes = (d: Draw, q: Queue, row: TodoRow) => [
   row.kind === 'question' ? d.t.kind('question') : '',
+  row.isDormant ? d.t.dormant : '',
   row.waitsFor === '' ? '' : d.t.waitsFor(row.waitsFor),
   row.session === q.me ? d.t.me : '',
 ]

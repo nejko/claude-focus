@@ -43,6 +43,8 @@ SEEN_WRITE_SECONDS = 30   # while the user stays in one pane, how often its "see
 SEEN_KEEP_DAYS = 14
 BLOCKED_KEEP_H = 24       # hours that a wake-up held back by a dialog may still go (retry_wakeups)
 ENDED_GRACE = 60          # seconds after a session ended in which its pane must be back at a bare shell
+DORMANT_START_S = 45      # how long a woken Claude Desktop session may take to start (_wake_dormant)
+PASS_ON_S = 600           # a question the user went to is passed on once its Desktop session runs, within this
 SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose shell is starting
 REDRAW_EVERY_S = 300      # at most one Ctrl-L (a full redraw) per session in this long (_readable)
 EVENT_PAUSE = 0.3         # seconds: a burst of terminal or file events (watch_events, watch.py) makes one poll
@@ -319,7 +321,8 @@ class App:
         await self.bridge.refresh()
         if self.engine:
             await self._sleep_bookkeeping(store.load_state())
-        self.sessions = self.live + sleeping.rows(store.load_state(), self.live)
+        state = store.load_state()
+        self.sessions = self.live + sleeping.rows(state, self.live) + desktop.dormant_rows(state, self.live)
         if not self.headless and not self.passive:
             self.terminals = await self._free_terminals()
             self.appearance = await self.bridge.theme()
@@ -358,6 +361,7 @@ class App:
             await self._auto_update(state)
             self._take_rescore_requests(state)
             await self.retry_wakeups(state)
+            self._pass_on_asks(store.load_state())
             await self.wake_failures(store.load_state())
             if self.bridge.restores:
                 await self._snapshot_tick(state)
@@ -624,8 +628,8 @@ class App:
             # for something (queue.shell_asks_user).
             if (q.working(s) and s["status"] != "shell") or key in self.scoring or q.hidden_by_wait(state, s):
                 continue
-            if s.get("asleep"):
-                continue  # no screen to read; its score stays until it wakes
+            if s.get("asleep") or s.get("dormant"):
+                continue  # no screen to read; its score stays until it wakes or runs
             if self._user_in(s):
                 continue  # the user is in this session now; score it when they leave
             if time.time() - self.score_failed.get(key, 0) < SCORE_RETRY_S:
@@ -843,8 +847,9 @@ class App:
         live = {}
         for s in self.sessions:
             live.setdefault(s["sessionId"], []).append(s)
+        self._keep_dormant(state)
         for sid, p in list(state.get("pending", {}).items()):
-            s = next((x for x in live.get(sid, []) if p.get("pid") in (None, x["pid"])), None)
+            s = next((x for x in live.get(sid, []) if p.get("pid") in (None, x["pid"]) or x.get("dormant")), None)
             if s is None:
                 # A session file can be unreadable for a moment while Claude
                 # Code rewrites it; drop the wait only when the process is gone.
@@ -985,9 +990,67 @@ class App:
             self.checking.discard(sid)
             self.wake.set()
 
+    def _keep_dormant(self, state):
+        """A session of Claude Desktop that does not run (desktop.dormant_rows)
+        keeps its wait and its queued question: their pid goes, so the
+        process that runs it next takes them (pending_tick, queue.ask_of)."""
+        dormant = {s["sessionId"]: s for s in self.sessions if s.get("dormant")}
+        hit = [(kind, sid) for kind in ("pending", "asks") for sid, rec in (state.get(kind) or {}).items()
+               if sid in dormant and rec.get("pid")]
+        if not hit:
+            return
+
+        def fn(st):
+            for kind, sid in hit:
+                rec = (st.get(kind) or {}).get(sid)
+                if rec:
+                    rec["pid"] = None
+        store.update_state(fn)
+        for kind, sid in hit:
+            what = "wait" if kind == "pending" else "question"
+            store.log(f"{what} of {dormant[sid].get('name')} kept: it does not run in Claude Desktop now "
+                      "(it starts when it is opened)")
+
+    async def _wake_dormant(self, s, p, reason, output=""):
+        """The wait of a Claude Desktop session that does not run has come:
+        open the session (its link starts it), wait for the claude-focus mod
+        in it, and hand it the wake-up (desktop.send). Then the session that
+        was in front opens again, so the user stays where they were; with the
+        app closed, it stays on the woken one (Nejc, 2026-12-03)."""
+        sid, host, name = s["sessionId"], s.get("hostSessionId"), s.get("name")
+        msg = pend.wake_message(p, reason, output)
+        text = "the check succeeded" if reason == "check" else (
+            "the check did not succeed in time" if p.get("check") else "the time came")
+        was_open, prev = desktop.app_open(), desktop.front_session()
+        ok, why = desktop.go(host)
+        if ok:
+            alive = False
+            for _ in range(int(DORMANT_START_S / 1.5)):
+                await asyncio.sleep(1.5)
+                if desktop.mod_alive(sid):
+                    alive = True
+                    break
+            ok, why = desktop.send(sid, msg) if alive else (
+                False, f"it did not start in Claude Desktop within {DORMANT_START_S} s")
+        back = bool(was_open and prev and prev != host)
+        if back:
+            desktop.go(prev)
+        woke = {"at": int(time.time() * 1000), "reason": lang.render(text, self.cfg), "delivered": ok,
+                "why_not": lang.render(why, self.cfg), "stamp": s["statusSince"], "message": msg, "dormant": True}
+        store.update_state(lambda st: st["sessions"].setdefault(s["key"], {}).__setitem__("woke", woke))
+        store.log(f"wake {name}: {text}; it did not run in Claude Desktop, so it was opened; "
+                  + ("message sent" if ok else f"not sent ({why})")
+                  + ("; the session that was in front is open again" if back else ""))
+        self.flash(f"Woke {name}: {text}" + ("" if ok else f" (not sent: {why})"))
+        self.wake.set()
+
     async def fire(self, s, p, reason, output=""):
         """Wake a pending session: type the wake-up message into its prompt.
         If that is not safe, put it into the user's queue instead."""
+        if s.get("dormant"):  # a session of Claude Desktop that does not run: opening it starts it
+            store.update_state(lambda st: st.get("pending", {}).pop(s["sessionId"], None))
+            self._spawn(self._guard("dormant wake", self._wake_dormant(s, p, reason, output)))
+            return
         msg = pend.wake_message(p, reason, output)
         pane = self.pane_of(s)
         if s.get("asleep"):
@@ -1420,7 +1483,9 @@ class App:
             if not wk or wk.get("delivered"):
                 continue
             if wk.get("stamp") != s["statusSince"]:
-                if not wk.get("blocked_by_dialog"):
+                # One held back by a dialog, or one of a Claude Desktop session
+                # that did not run (_wake_dormant), still goes in a later state.
+                if not (wk.get("blocked_by_dialog") or wk.get("dormant")):
                     continue  # the state it was for has passed
                 gone = self._blocked_wake_gone(s, e, wk, state, now_ms)
                 if gone:
@@ -1449,6 +1514,23 @@ class App:
             store.log(f"wake {s.get('name')}: {wk.get('reason')}; message sent late "
                       f"(it could not be sent at {pend.fmt_ms(wk['at'])})")
             self.flash(f"Woke {s.get('name')} late: {wk.get('reason')}")
+
+    def _pass_on_asks(self, state):
+        """A queued question that the user went to while its Claude Desktop
+        session did not run (go_desktop: "pass_on"): pass it on once the
+        claude-focus mod runs there, within PASS_ON_S."""
+        now = time.time() * 1000
+        for s in self.sessions:
+            sid = s["sessionId"]
+            a = (state.get("asks") or {}).get(sid)
+            if not a or not a.get("pass_on") or s.get("dormant"):
+                continue
+            if now - a["pass_on"] > PASS_ON_S * 1000:
+                store.update_state(lambda st, sid=sid: (st.get("asks") or {}).get(sid, {}).pop("pass_on", None))
+                continue
+            if desktop.mod_alive(sid) and desktop.send(sid, asks.here_message(a))[0]:
+                asks.clear(sid, "passed on: the user came to it")
+                store.log(f"ask {a['id']} passed on to {s.get('name')} through the claude-focus mod, once it ran")
 
     async def wake_failures(self, state):
         """A wake-up whose turn ended with an API error before the model ran
@@ -1676,6 +1758,12 @@ class App:
                 rec["needs_done"] = True
         store.update_state(fn)
         if not ask:
+            return
+        if s.get("dormant"):
+            # Opening it starts it; the engine passes the question on once the
+            # claude-focus mod runs there (_pass_on_asks).
+            store.update_state(lambda st: (st.get("asks") or {}).get(sid, {}).__setitem__("pass_on", now))
+            store.log(f"ask {ask['id']} of {s.get('name')}: passed on once it runs in Claude Desktop")
             return
         ok, why = desktop.send(sid, asks.here_message(ask))
         if ok:
@@ -2377,7 +2465,8 @@ class App:
         if s.get("asleep"):
             tags.append(f"{dim}☾ waking{R}" if s["asleep"].get("waking") else f"{dim}☾ asleep{R}")
         elif not self.pane_of(s):
-            tags.append(f"{dim}desktop{R}" if self.desktop_of(s)  # Enter opens it in Claude Desktop
+            tags.append(f"{dim}desktop, not running{R}" if s.get("dormant")  # Enter opens it, which starts it
+                        else f"{dim}desktop{R}" if self.desktop_of(s)  # Enter opens it in Claude Desktop
                         else f"{dim}background session{R}" if s.get("jobId") or s.get("id")
                         else f"{alert}no pane{R}")
         if item["e"].get("keep_awake"):

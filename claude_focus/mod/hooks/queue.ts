@@ -101,6 +101,8 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
 
     return since === null ? '' : t.waited(Math.max(0, now - since))
   }
+  // A Claude Desktop session that does not run now (the file's `dormant`).
+  const dormant = (row: Json): { isDormant?: true } => (row.dormant === true ? { isDormant: true } : {})
   const names = (section: 'working' | 'free'): NameRow[] =>
     rows(section)
       .slice(0, NAMES)
@@ -120,6 +122,7 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
         hasDialog: row.dialog === true,
         wakeUp: isObject(row.wake_up) ? line(row.wake_up.reason, 80) : null,
         waited: waited(row),
+        ...dormant(row),
       }
     })
   const todo: TodoRow[] = rows('todo')
@@ -131,6 +134,7 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
       text: line(row.text),
       waitsFor: line(row.waits_for, 80),
       waited: waited(row),
+      ...dormant(row),
     }))
   const pending: PendingRow[] = rows('pending')
     .slice(0, ROWS)
@@ -141,7 +145,7 @@ export const view = (doc: unknown, me: string, now: number, t: Texts): Queue => 
         session: row.session,
         name: name(row),
         when: wake === null ? '' : when(wake, now, t),
-        text: line(row.text),
+        text: row.dormant === true ? `${line(row.text)} · ${t.dormant}` : line(row.text),
       }
     })
 

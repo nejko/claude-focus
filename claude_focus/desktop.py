@@ -90,6 +90,29 @@ def go(local_id):
     return open_link(link(local_id))
 
 
+def app_open():
+    """Is the Claude Desktop app itself open (not only a Claude Code process
+    of it)? On Windows its claude.exe lives in its app folder (WindowsApps,
+    or AnthropicClaude for the installer's app), the sessions' claude.exe in
+    Claude-Data; on macOS the app's process is "Claude"."""
+    if system.WINDOWS:
+        try:
+            import psutil
+            for p in psutil.process_iter(["name", "exe"]):
+                exe = (p.info.get("exe") or "").lower()
+                if (p.info.get("name") or "").lower() == "claude.exe" and "claude-code" not in exe \
+                        and ("windowsapps" in exe or "anthropicclaude" in exe):
+                    return True
+        except Exception:
+            return False
+        return False
+    try:
+        return subprocess.run(["pgrep", "-x", "Claude"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def running():
     """Does Claude Desktop host a Claude Code process now? A session, or one
     of the processes it keeps ready for the next one."""
@@ -106,11 +129,15 @@ def running():
 # name. Seen with Claude Desktop 6.6395 on macOS and 6.28899 on Windows
 # (MSIX), 2026-11-25.
 RECORDS = os.path.join("claude-code-sessions", "*", "*", "local_*.json")  # <account>/<org>/local_<id>.json
-_records = {}  # path -> (mtime_ns, Desktop's session id or None, lastFocusedAt or None, title or None)
+_records = {}  # path -> (mtime_ns, the record as _read_record gives it, or None)
+DORMANT_DAYS = 7  # a session that does not run shows for a score this new (dormant_rows)
 
 
 def app_folders():
-    """The folders where Claude Desktop keeps its data on this computer."""
+    """The folders where Claude Desktop keeps its data on this computer
+    ($CLAUDE_FOCUS_DESKTOP_DATA in its place: the tests' scratch folder)."""
+    if os.environ.get("CLAUDE_FOCUS_DESKTOP_DATA"):
+        return [os.environ["CLAUDE_FOCUS_DESKTOP_DATA"]]
     if system.WINDOWS:
         local, roaming = os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA")
         # The Store (MSIX) app keeps it in its own folder; an installer's app in AppData\Roaming.
@@ -122,25 +149,31 @@ def app_folders():
 
 
 def _read_record(path):
-    """(Desktop's session id, lastFocusedAt, title) of one record; None for
-    what it does not hold, all three when it cannot be read."""
+    """One record: {"local": Desktop's id of the session, "at": lastFocusedAt,
+    "title", "cli": the Claude Code session id, "cwd", "archived"}, a field
+    None where the record does not hold it; None when it cannot be read or
+    names no id that a link can take."""
     try:
         with open(path, encoding="utf-8") as f:
             rec = json.load(f)
         sid, at, title = rec.get("sessionId"), rec.get("lastFocusedAt"), rec.get("title")
+        cli, cwd = rec.get("cliSessionId"), rec.get("cwd")
+        archived = rec.get("isArchived") is True
     except (OSError, ValueError, AttributeError):  # gone, half written, not an object
-        return None, None, None
+        return None
     if not (isinstance(sid, str) and ID.match(sid)):
-        return None, None, None
-    at = int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
-    title = " ".join(title.split()) if isinstance(title, str) and title.strip() else None
-    return sid, at, title
+        return None
+    return {"local": sid,
+            "at": int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+            "title": " ".join(title.split()) if isinstance(title, str) and title.strip() else None,
+            "cli": cli if isinstance(cli, str) and SESSION_ID.match(cli) else None,
+            "cwd": cwd if isinstance(cwd, str) else None, "archived": archived}
 
 
 def _scan():
-    """Every record of Desktop's sessions: [(session id, lastFocusedAt,
-    title)]. A record is read again only when its file changed, so a poll
-    stays cheap; one that cannot be read counts as none."""
+    """Every record of Desktop's sessions (_read_record). A record is read
+    again only when its file changed, so a poll stays cheap; one that cannot
+    be read counts as none."""
     found, paths = [], set()
     for folder in app_folders():
         for path in glob.glob(os.path.join(glob.escape(folder), RECORDS)):
@@ -151,9 +184,9 @@ def _scan():
                 continue
             cached = _records.get(path)
             if cached is None or cached[0] != mtime:
-                cached = _records[path] = (mtime, *_read_record(path))
+                cached = _records[path] = (mtime, _read_record(path))
             if cached[1]:
-                found.append(cached[1:])
+                found.append(cached[1])
     for path in set(_records) - paths:
         del _records[path]
     return found
@@ -163,9 +196,9 @@ def focused_at():
     """Desktop's id of each session ("local_...") -> when the user last had
     it in front, Unix ms."""
     found = {}
-    for sid, at, _ in _scan():
-        if at and at > found.get(sid, 0):
-            found[sid] = at
+    for rec in _scan():
+        if rec["at"] and rec["at"] > found.get(rec["local"], 0):
+            found[rec["local"]] = rec["at"]
     return found
 
 
@@ -182,7 +215,7 @@ def front_session():
 def titles():
     """Desktop's id of each session -> the title its sidebar shows, for the
     sessions that have one."""
-    return {sid: title for sid, _, title in _scan() if title}
+    return {rec["local"]: rec["title"] for rec in _scan() if rec["title"]}
 
 
 def sidebar_name(local_id, folder, named=None):
@@ -191,6 +224,43 @@ def sidebar_name(local_id, folder, named=None):
     named: titles(), read once for many rows."""
     title = (titles() if named is None else named).get(local_id)
     return title or re.split(r"[\\/]", (folder or "").rstrip("\\/"))[-1]
+
+
+def dormant_rows(state, live, now_ms=None):
+    """A row for each session of Claude Desktop that does not run now and
+    still matters: a wait or a queued question of its own, a wake-up that
+    was not sent, or a score of the last DORMANT_DAYS that needs the user.
+    Claude Desktop 18 starts a session's process only when it is opened or
+    typed into, so after the app or the computer started again its sessions
+    do not run; claude-focus took them for closed, dropped their waits, and
+    they left the queue (the twin's test, 2026-12-03). Such a row has no pid
+    ("dormant"); going to it opens it, which starts it, and its wait wakes
+    it the same way (App._wake_dormant)."""
+    from . import queue as q
+    now_ms = now_ms or time.time() * 1000
+    running = {s["sessionId"] for s in live}
+    pending, asks = state.get("pending") or {}, state.get("asks") or {}
+    entries = state.get("sessions") or {}
+    rows, seen = [], set()
+    for rec in _scan():
+        cli = rec["cli"]
+        if not cli or rec["archived"] or cli in running or cli in seen:
+            continue
+        e = entries.get(cli) or {}
+        sc, wk = e.get("score") or {}, e.get("woke") or {}
+        late = wk and not wk.get("delivered")
+        needs = (sc and not q.nothing_needed(sc) and now_ms - (sc.get("scored_at") or 0) < DORMANT_DAYS * 86_400_000
+                 and e.get("dismissed_stamp") != sc.get("scored_for"))
+        if not (cli in pending or cli in asks or late or needs):
+            continue
+        seen.add(cli)
+        since = (wk.get("stamp") if late else None) or sc.get("scored_for") or \
+            (pending.get(cli) or {}).get("set_at") or rec["at"] or 0
+        rows.append({"sessionId": cli, "key": cli, "pid": None, "cwd": rec["cwd"] or "",
+                     "name": sidebar_name(rec["local"], rec["cwd"]), "nameSource": "desktop",
+                     "status": "idle", "statusSince": since, "kind": "interactive",
+                     "entrypoint": ENTRYPOINT, "hostSessionId": rec["local"], "dormant": True})
+    return rows
 
 
 def mod_dir():
