@@ -738,7 +738,7 @@ class DormantTest(unittest.TestCase):
         with open(store.LOG, encoding="utf-8") as f:
             return f.read()
 
-    def record(self, cli, local, title="", archived=False, cwd="C:/w/razno"):
+    def record(self, cli, local, title="", archived=False, cwd="C:/w/notes"):
         folder = os.path.join(self.dir, "claude-code-sessions", "acc", "org")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, f"{local}.json"), "w", encoding="utf-8") as f:
@@ -747,11 +747,11 @@ class DormantTest(unittest.TestCase):
 
     def test_the_rows_of_sessions_that_do_not_run(self):
         now = STAMP + 3600_000
-        need = {"priority": 60, "kind": "decision", "ask": "Fiddler?", "scored_for": STAMP - 5, "scored_at": now - 1000}
+        need = {"priority": 60, "kind": "decision", "ask": "Merge it?", "scored_for": STAMP - 5, "scored_at": now - 1000}
         old = dict(need, scored_at=now - 9 * 86_400_000)
         nothing = dict(need, kind="nothing")
         self.record("waits-1", "local_w1", "Waits")
-        self.record("needs-1", "local_n1", "Analiza vsebine diska")
+        self.record("needs-1", "local_n1", "Disk report")
         self.record("runs-1", "local_r1")
         self.record("arch-1", "local_a1", archived=True)
         self.record("old-1", "local_o1")
@@ -766,7 +766,7 @@ class DormantTest(unittest.TestCase):
         by = {r["sessionId"]: r for r in rows}
         self.assertEqual(sorted(by), ["needs-1", "waits-1"])
         self.assertEqual((by["needs-1"]["name"], by["needs-1"]["hostSessionId"], by["needs-1"]["statusSince"]),
-                         ("Analiza vsebine diska", "local_n1", STAMP - 5))  # its score still applies
+                         ("Disk report", "local_n1", STAMP - 5))  # its score still applies
         self.assertTrue(by["waits-1"]["dormant"] and by["waits-1"]["pid"] is None)
         self.assertEqual(by["waits-1"]["name"], "Waits")
         # In the queue: the one that needs the user under NEED YOU, the waiting one under PENDING.
