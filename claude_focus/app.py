@@ -425,6 +425,7 @@ class App:
         own = self.bridge.own_pane()
         if not own or await self.bridge.has_focus(own):
             return
+        store.log("⌘Tab to iTerm2: the focus screen comes to the front")
         await self.bridge.activate_own()
 
     def _start_hotkeys(self):
