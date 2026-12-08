@@ -9,6 +9,7 @@ import pwd
 import re
 import shlex
 import subprocess
+import time
 
 import iterm2
 
@@ -59,6 +60,54 @@ def own_pane():
 
 GO_WAIT_S = 1.5      # go waits this long for the tab's window to be in front
 GO_AGAIN_EVERY = 3   # polls of 0.1 s: then it orders the tab front again
+WENT_FILE = os.path.join(store.DIR, ".went")  # touched when claude-focus brings a window front
+OWN_GO_S = 3.0       # an activation this soon after that is claude-focus's, not the user's return
+CLICK_S = 1.0        # an activation this soon after a mouse press came from a click
+
+
+def note_went():
+    """claude-focus brings an iTerm2 window front (any process: the service,
+    a focus window, `claude-focus go`): the activation that follows is not
+    the user coming back with ⌘Tab (keyboard_return)."""
+    try:
+        with open(WENT_FILE, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def since_went():
+    try:
+        return time.time() - os.path.getmtime(WENT_FILE)
+    except OSError:
+        return None
+
+
+_since_event = None
+
+
+def since_click():
+    """Seconds since the last press of a mouse button anywhere on this Mac
+    (CoreGraphics, which needs no permission for this); None when unknown."""
+    global _since_event
+    try:
+        if _since_event is None:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            f = cg.CGEventSourceSecondsSinceLastEventType
+            f.restype, f.argtypes = ctypes.c_double, [ctypes.c_int32, ctypes.c_uint32]
+            _since_event = f
+        return min(_since_event(0, kind) for kind in (1, 3, 25))  # left, right, other button down
+    except (OSError, AttributeError):
+        return None
+
+
+def keyboard_return(went_s, click_s):
+    """iTerm2 became the active app from the keyboard (⌘Tab, Spotlight):
+    not right after claude-focus's own go (went_s), and not with a click on
+    a window or on the Dock (click_s). Unknown click time: not."""
+    if went_s is not None and went_s < OWN_GO_S:
+        return False
+    return click_s is not None and click_s >= CLICK_S
 
 
 class Bridge:
@@ -217,6 +266,7 @@ class Bridge:
         """A new window at a bare shell, as Cmd+N gives, for a new session
         when no terminal is free; in the session profile, since the session
         starts in it at once. Its pane id once the shell runs, or None."""
+        note_went()
         try:
             win = await with_session_profile(lambda **k: iterm2.Window.async_create(self.conn, **k))
             tab = win.current_tab or win.tabs[0]
@@ -294,6 +344,7 @@ class Bridge:
         """A new iTerm2 window running command (a line, or an argv list)."""
         if not isinstance(command, str):
             command = " ".join(shlex.quote(a) for a in command)
+        note_went()
         await with_session_profile(lambda **k: iterm2.Window.async_create(self.conn, **k), command=command)
         return True
 
@@ -333,6 +384,7 @@ class Bridge:
         first click showed another window, the second the right one
         (2026-11-26, 25 windows). So the tab is ordered front again until it
         is (at most GO_WAIT_S)."""
+        note_went()
         await tab.async_activate(order_window_front=True)
         await self.app.async_activate(raise_all_windows=False, ignoring_other_apps=True)
         for n in range(int(GO_WAIT_S / 0.1)):
@@ -379,6 +431,16 @@ class Bridge:
 
     async def watch_hotkeys(self, bindings):
         await watch_hotkeys(self.conn, bindings)
+
+    async def watch_return(self, on_return):
+        """Call on_return() each time iTerm2 becomes the active app from the
+        keyboard (keyboard_return), as with ⌘Tab."""
+        async with iterm2.FocusMonitor(self.conn) as mon:
+            while True:
+                update = await mon.async_get_next_update()
+                active = update.application_active
+                if active is not None and active.application_active and keyboard_return(since_went(), since_click()):
+                    await on_return()
 
     async def watch_events(self, on_change):
         """Nothing to watch: the poll finds new and closed panes."""

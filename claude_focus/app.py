@@ -74,6 +74,7 @@ SETTINGS = [
     ("zoom", bool, "Enter maximizes the session's pane"),
     ("auto_profiles", bool, "iTerm2: free terminals turn green, and back, by themselves"),
     ("hotkeys", bool, "iTerm2: global keys ⌃⌥N and ⌃⌥F (when this screen opens again)"),
+    ("cmd_tab_home", bool, "iTerm2: ⌘Tab to iTerm2 opens this screen; a click on a window opens that window"),
     ("scorer", ["jev", "claude"], "who scores the sessions (jev needs a TypeSafe or OpenRouter key)"),
     ("ask_model", ["claude-haiku-5-5", ""], "with jev: the model that writes the one-line request"),
     ("history_model", ["claude-haiku-5-5", ""], "the model that describes past sessions for the search"),
@@ -414,6 +415,17 @@ class App:
             self.snap_sig = restore.record(snap, self.run_id, self.snap_sig)
         except Exception as ex:  # never let the snapshot break the poll
             store.log(f"snapshot error: {ex!r}")
+
+    async def _home_on_return(self):
+        """⌘Tab to iTerm2 opens the focus screen, not the window that was in
+        front last (config "cmd_tab_home", Nejc's wish of 2026-12-08). A
+        click on a window still opens that window (iterm.keyboard_return)."""
+        if not self.cfg.get("cmd_tab_home"):
+            return
+        own = self.bridge.own_pane()
+        if not own or await self.bridge.has_focus(own):
+            return
+        await self.bridge.activate_own()
 
     def _start_hotkeys(self):
         """Optional (config "hotkeys"). Only a focus window registers them:
@@ -3035,6 +3047,8 @@ class App:
         await self.bridge.start()
         self.focused = await self.bridge.has_focus(own)
         self._spawn(self._guard("focus watch", self.bridge.watch_focus(own, self._set_focused)))
+        if hasattr(self.bridge, "watch_return"):
+            self._spawn(self._guard("cmd-tab watch", self.bridge.watch_return(self._home_on_return)))
         self._spawn(self._guard("events", self.bridge.watch_events(self.poll_now.set)))
         self._start_watch((store.DIR,))  # the service writes the scores there
         loop = asyncio.get_event_loop()

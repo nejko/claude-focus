@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "hotkeys": False,                   # iTerm2: only in a focus window; not in the service
     "hotkey_go": "ctrl+option+n",
     "hotkey_focus_window": "ctrl+option+f",
+    "cmd_tab_home": False,              # iTerm2: ⌘Tab to iTerm2 opens the focus screen (App._home_on_return)
     "theme": "default",                 # the focus screen's look (look.THEMES, themes.py); keys t and T switch
     "zoom": True,
     "return_after_answer": True,        # after Enter on a question: come back when it is answered
