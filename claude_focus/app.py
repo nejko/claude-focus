@@ -47,6 +47,7 @@ DORMANT_START_S = 45      # how long a woken Claude Desktop session may take to 
 PASS_ON_S = 600           # a question the user went to is passed on once its Desktop session runs, within this
 SHELL_START_POLLS = 20    # x 0.5 s: how long a wake-up waits for a pane whose shell is starting
 REDRAW_EVERY_S = 300      # at most one Ctrl-L (a full redraw) per session in this long (_readable)
+BRANCH_RENAME_EVERY_S = 30  # how often _rename_branch tries again while the branch's prompt is not free
 EVENT_PAUSE = 0.3         # seconds: a burst of terminal or file events (watch_events, watch.py) makes one poll
 TERMINAL_CHECK = 60       # seconds between two looks of the service at which terminal runs the sessions
 TERMINAL_CHECK_DESKTOP = 5  # the same while it drives no terminal (desktop.Bridge): one that starts takes over soon
@@ -302,6 +303,7 @@ class App:
         self.query = ""           # what the user types after / (mode "find"): marked in every row
         self.naming = set()       # herdr tab ids whose name is being made now (_name_tabs)
         self.redrawn = {}         # state key -> Unix s of its last Ctrl-L (_readable)
+        self.branch_tries = {}    # session id -> (Unix s, why) of the last /rename try (_rename_branch)
 
     # ---- data -------------------------------------------------------------
 
@@ -345,6 +347,7 @@ class App:
                 except Exception as ex:  # never let it break the waker
                     store.log(f"profile switch error: {ex!r}")
             self._follow_parked()
+            await self._follow_branches()
             await self._name_tabs(store.load_state())
             await self._wake_on_visit()
             await self.pending_tick(store.load_state())
@@ -841,6 +844,59 @@ class App:
             for kind, s in moved:
                 what = "wait" if kind == "pending" else "question"
                 store.log(f"{what} of {s.get('name')} follows it into the background (job {s.get('jobId')})")
+
+    async def _follow_branches(self):
+        """After a change of account, Claude Code goes on with a conversation
+        as a branch: a new session named "<first prompt> (Branch)"
+        (branch.py, sessions.list_sessions: branched_from). The old session's
+        wait and queued question move to it, or the wait is dropped with the
+        old session (notes, 2026-12-08), and the branch gets back the name
+        the user gave the old one (_rename_branch)."""
+        moves = [(s["branched_from"], s) for s in self.sessions if s.get("branched_from")]
+        if not moves:
+            return
+        if any(old in (store.load_state().get(k) or {}) for old, _ in moves for k in ("pending", "asks")):
+            moved = []
+
+            def fn(st):
+                for old, s in moves:
+                    for kind in ("pending", "asks"):
+                        recs = st.setdefault(kind, {})
+                        if old in recs and s["sessionId"] not in recs:
+                            rec = dict(recs.pop(old), pid=s["pid"], name=s.get("name"))
+                            rec.pop("armed_stamp", None)  # the branch's own turn arms the wait again
+                            recs[s["sessionId"]] = rec
+                            moved.append((kind, s))
+            store.update_state(fn)
+            for kind, s in moved:
+                what = "wait" if kind == "pending" else "question"
+                store.log(f"{what} of {s.get('name')} follows it into its branch on another account "
+                          f"({s.get('claude_name')!r})")
+        for _, s in moves:
+            if s.get("branch_name"):
+                await self._rename_branch(s)
+
+    async def _rename_branch(self, s):
+        """Type /rename <the name the user gave the old session> into the
+        branch, so Claude Code (its prompt, /resume) and the tab show it too
+        (Nejc's choice, 2026-12-08). Only at the prompt, and only into an empty
+        one (bridge.send_prompt): never over a draft or during a turn. A
+        session without a pane (Claude Desktop, background) keeps Claude
+        Code's name there; claude-focus shows the user's name anyway."""
+        sid, name = s["sessionId"], s["branch_name"]
+        pane = self.pane_of(s)
+        if not pane or s["status"] not in q.AT_PROMPT:
+            return
+        last, last_why = self.branch_tries.get(sid, (0, None))
+        if time.time() - last < BRANCH_RENAME_EVERY_S:
+            return
+        await self._readable(s, pane)
+        ok, why = await self.bridge.send_prompt(pane, f"/rename {name}")
+        self.branch_tries[sid] = (time.time(), why)
+        if ok:
+            store.log(f"branch {s.get('claude_name')!r} renamed back to {name!r} (/rename)")
+        elif why != last_why:
+            store.log(f"branch {s.get('claude_name')!r} of {name}: not renamed yet ({why})")
 
     async def pending_tick(self, state):
         now_ms = time.time() * 1000

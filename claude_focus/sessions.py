@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 
-from . import system
+from . import branch, system
 
 HOME = os.path.expanduser("~")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
@@ -113,6 +113,19 @@ def list_sessions(use_cli=False):
             # carries its id ("71600eb0"); a terminal session gets its folder and
             # two characters ("proposal-skill-2a"), so this one does too.
             r["name"] = f"{os.path.basename(r['cwd'].rstrip('/')) or 'session'}-{r['sessionId'][:2]}"
+        if branch.is_title(r.get("name")) and r.get("cwd"):
+            # Claude Code went on with it on the account signed in now, as a
+            # branch named "<first prompt> (Branch)" (branch.py). It keeps the
+            # name the user gave the old session, or its folder's name as
+            # before; its wait and question follow (App._follow_branches).
+            info = branch.origin(r["cwd"], r["sessionId"], transcript_path)
+            if info:
+                r["branched_from"], r["claude_name"] = info["from"], r["name"]
+                if info["name"]:
+                    r["name"] = r["branch_name"] = info["name"]
+                else:
+                    r["name"] = f"{os.path.basename(r['cwd'].rstrip('/')) or 'session'}-{r['sessionId'][:2]}"
+                    r["nameSource"] = "auto"
         live.append(r)
     # Two processes can run the same conversation (a --resume while the old
     # window is still open). Both write to one transcript, which the user must
