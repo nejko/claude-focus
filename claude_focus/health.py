@@ -11,7 +11,9 @@ again every 30 s (2026-11-24, 08:00 to 08:30: "nodename nor servname
 provided" while the Mac's network came back)."""
 import datetime as dt
 import re
+import socket
 import time
+from urllib.parse import urlsplit
 
 NETWORK, SERVER, AUTH, LIMIT, OTHER = "network", "server", "auth", "limit", "other"
 PATTERNS = [
@@ -52,13 +54,35 @@ def blocked(record, now_s=None):
     return bool(record) and (now_s or time.time()) < record.get("next", 0)
 
 
+def probe_due(record, now_s=None):
+    """True when a network outage's pause is over: with no session to score,
+    the engine then checks the connection itself (reach). Without it the
+    line stayed until some session changed: on 2026-12-08 the Mac slept with
+    its lid closed and failed in a dark wake at 15:02; at 15:20, awake with
+    its network back, the screen still said "unreachable since 13:43. Next
+    try 15:03"."""
+    return bool(record) and record.get("kind") == NETWORK and not blocked(record, now_s)
+
+
+def reach(url, timeout_s=5):
+    """None when a connection to the host of url opens, else the error's text."""
+    parts = urlsplit(url)
+    try:
+        socket.create_connection((parts.hostname, parts.port or 443), timeout=timeout_s).close()
+        return None
+    except OSError as ex:
+        return f"probe {parts.hostname}: {ex!r}"
+
+
 def line(record, now_s=None):
     """(red, text) for the focus screen, or None while there is nothing to say."""
     if not record:
         return None
     now_s = now_s or time.time()
     since = dt.datetime.fromtimestamp(record["since"]).strftime("%H:%M")
-    nxt = dt.datetime.fromtimestamp(record["next"]).strftime("%H:%M")
+    # Never a time that has passed (the Mac slept, or no session needed a score since).
+    nxt = (dt.datetime.fromtimestamp(record["next"]).strftime("%H:%M") if record["next"] > now_s
+           else "with the next score")
     kind = record["kind"]
     if kind == AUTH:
         return True, (f"The scorer refuses the login since {since}: {record['text'][:120]}. Check the key in "

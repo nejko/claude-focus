@@ -67,10 +67,10 @@ class EngineTest(unittest.TestCase):
         self.app.sessions = self.sessions
         self.addCleanup(setattr, scorer, "last_error", None)
 
-    def schedule(self):
+    def schedule(self, wait_s=0):
         async def run():
             self.app._schedule_scores({"sessions": {}, "pending": {}})
-            await asyncio.sleep(0)
+            await asyncio.sleep(wait_s)
         asyncio.run(run())
 
     def test_scoring_pauses_after_a_failure_then_one_probe_goes(self):
@@ -85,6 +85,54 @@ class EngineTest(unittest.TestCase):
         self.app.scoring.clear()
         self.schedule()
         self.assertEqual(len(self.started), 3)
+
+    def test_with_nothing_to_score_it_checks_the_connection(self):
+        """2026-12-08: the Mac slept and failed in a dark wake at 15:02; at
+        15:20, awake, the line still said "Next try 15:03". Now the engine
+        checks the connection when no session needs a score."""
+        self.app.sessions = []
+        scorer.last_error = dict(health.failed(None, DNS), next=time.time() - 1)
+        with mock.patch.object(health, "reach", return_value=None) as reach:
+            self.schedule(0.3)
+        reach.assert_called_once()
+        self.assertIsNone(scorer.last_error)  # the network is back: the line goes
+        self.assertFalse(self.app.probing)
+
+    def test_a_failed_check_moves_the_next_try_on(self):
+        self.app.sessions = []
+        scorer.last_error = dict(health.failed(None, DNS), next=time.time() - 1)
+        with mock.patch.object(health, "reach", return_value="probe api.typesafe.ai: gaierror(8, 'nodename nor servname provided')"):
+            self.schedule(0.3)
+        self.assertEqual(scorer.last_error["fails"], 2)
+        self.assertTrue(health.blocked(scorer.last_error))
+
+    def test_no_check_for_a_refused_key_or_while_paused(self):
+        self.app.sessions = []
+        with mock.patch.object(health, "reach") as reach:
+            scorer.last_error = health.failed(None, DNS)  # paused
+            self.schedule()
+            scorer.last_error = dict(health.failed(None, "jev: AuthenticationError('401 invalid api key')"),
+                                     next=time.time() - 1)
+            self.schedule()
+        reach.assert_not_called()
+
+    def test_the_line_never_shows_a_time_that_has_passed(self):
+        r = health.failed(None, DNS, 1_000_000)
+        _, text = health.line(r, 1_000_000 + 1200)
+        self.assertIn("Next try with the next score", text)
+        _, text = health.line(dict(r, next=1_000_000 + 1500), 1_000_000 + 1200)
+        self.assertNotIn("with the next score", text)
+
+    def test_reach(self):
+        self.assertIn("probe 127.0.0.1", health.reach("https://127.0.0.1:9", timeout_s=1))
+
+    def test_the_endpoint(self):
+        self.assertEqual(scorer.endpoint({"scorer": "claude"}), "https://api.anthropic.com")
+        with mock.patch("claude_focus.jev.api_key", return_value=("k", "https://openrouter.ai/api")):
+            self.assertEqual(scorer.endpoint({"scorer": "jev"}), "https://openrouter.ai/api")
+        with mock.patch("claude_focus.jev.api_key", return_value=("k", None)), \
+                mock.patch.dict(os.environ, {"TYPESAFE_BASE_URL": ""}):
+            self.assertTrue(scorer.endpoint({"scorer": "jev"}).startswith("https://"))
 
     def test_the_screen_line(self):
         out = io.StringIO()

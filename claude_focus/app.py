@@ -251,6 +251,7 @@ class App:
         self.view = None
         self.scoring = set()      # state keys being scored now
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
+        self.probing = False      # scorer.probe runs (no session to score after an outage)
         self.checking = set()     # session ids whose pending check runs now
         self.sem = asyncio.Semaphore(self.cfg["scorer_parallel"])
         self.mode = "main"        # main | snooze | snooze_time | priority | restore | folders | close | settings
@@ -660,12 +661,25 @@ class App:
         if scorer.last_error:
             # After a failure all scoring pauses (health.failed: 30 s up to 5
             # min), and then one probe goes, not every session at once.
-            if health.blocked(scorer.last_error) or self.scoring:
+            if health.blocked(scorer.last_error) or self.scoring or self.probing:
                 return
             todo = todo[:1]
+            if not todo and health.probe_due(scorer.last_error):
+                # Nothing to score: check the connection, so the line on the
+                # screen does not stay after the network is back.
+                self.probing = True
+                self._spawn(self._probe())
+                return
         for s in todo:
             self.scoring.add(s["key"])
             self._spawn(self._score(s))
+
+    async def _probe(self):
+        try:
+            await scorer.probe(self.cfg)
+        finally:
+            self.probing = False
+            self.poll_now.set()
 
     async def _score(self, s):
         key = s["key"]

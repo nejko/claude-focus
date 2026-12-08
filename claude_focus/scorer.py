@@ -119,6 +119,33 @@ def _failed(text):
         store.log(f"scorer trouble ({last_error['kind']}, {last_error['fails']} in a row): {last_error['text']}")
 
 
+def endpoint(cfg):
+    """The URL the scoring call goes to, for health.reach."""
+    if cfg.get("scorer") != "jev":
+        return "https://api.anthropic.com"
+    from . import jev
+    _, base = jev.api_key()
+    if base:
+        return base
+    try:
+        from typesafe_sdk.constants import DEFAULT_BASE_URL
+    except ImportError:
+        DEFAULT_BASE_URL = "https://api.typesafe.ai"
+    return os.environ.get("TYPESAFE_BASE_URL") or DEFAULT_BASE_URL
+
+
+async def probe(cfg):
+    """After a network outage's pause, with no session to score: is the
+    scorer's host reachable again? It clears the trouble, or counts one more
+    failure (a longer pause, and the next try later on the screen)."""
+    from . import health
+    err = await asyncio.get_event_loop().run_in_executor(None, health.reach, endpoint(cfg))
+    if err:
+        _failed(err)
+    else:
+        _worked()
+
+
 def _worked():
     """A scoring call worked: the trouble, if any, is over."""
     global last_error
