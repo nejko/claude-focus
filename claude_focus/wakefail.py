@@ -34,6 +34,10 @@ TYPES = {"rate_limit": health.LIMIT, "billing_error": health.LIMIT, "account_on_
          "cloud_credential_error": health.AUTH, "server_error": health.SERVER,
          "invalid_request": health.OTHER, "model_not_found": health.OTHER, "max_output_tokens": health.OTHER}
 WAKE_TEXT = re.compile(r"\s*(<pasted_content[^>]*>\s*)?\[claude-focus wake-up\]")
+# A session that began on another account: Claude Code sends nothing and asks
+# for a message, then which account to use (branch.py). Typing "continue" only
+# opens that choice (2026-12-08).
+OTHER_ACCOUNT = re.compile(r"belongs to another account|can.t continue on your current sign-in", re.I)
 LOCAL = ("<command-name>", "<command-message>", "<local-command-")  # a slash command run locally, not a prompt
 LOOK_BACK = 4 << 20  # bytes: how far back tail looks for the turn's prompt
 
@@ -190,6 +194,9 @@ def score(s, t, now_ms):
     kind, what = kind_of(t), short(t["error"])
     todo = {health.AUTH: "Log in again (/login), then type continue.",
             health.LIMIT: "A usage limit: type continue when it resets."}.get(kind, "Type continue to try again.")
+    if OTHER_ACCOUNT.search(t.get("error") or ""):
+        todo = ("It began on another account: send it a message and choose the account. On the account "
+                "signed in now Claude Code goes on in a branch, which keeps its name and wait.")
     return {"priority": 70 if kind in (health.AUTH, health.LIMIT) else 60,
             "kind": "login" if kind == health.AUTH else "action",
             "ask": store.say(f"Its turn ended with an API error ({what}). {todo}"),

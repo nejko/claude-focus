@@ -210,6 +210,14 @@ class QueueTest(unittest.TestCase):
                                         CFG)["need"]), 1)
         self.assertEqual(wakefail.score(row(), dict(t, type="authentication_failed"), 0)["kind"], "login")
 
+    def test_another_account_says_what_happens(self):
+        # 2026-12-08: the advice was "Type continue to try again", which only opens Claude Code's choice
+        t = {"error": "This session belongs to another account, so nothing was sent. Send a message to choose "
+                      "which account to use.", "type": None, "status": None}
+        ask = wakefail.score(row(), t, 0)["ask"]
+        self.assertIn("began on another account", ask)
+        self.assertNotIn("Type continue", ask)
+
 
 class FakeBridge:
     def __init__(self):
