@@ -38,6 +38,15 @@ WAKE_TEXT = re.compile(r"\s*(<pasted_content[^>]*>\s*)?\[claude-focus wake-up\]"
 # for a message, then which account to use (branch.py). Typing "continue" only
 # opens that choice (2026-12-08).
 OTHER_ACCOUNT = re.compile(r"belongs to another account|can.t continue on your current sign-in", re.I)
+# Claude Code's question which account a session goes on with (2.1.340): Exit
+# Claude Code, Change login, "Copy to B and continue" (a new session; the old
+# one stays with A), "Continue, and don't ask again for A → B" (the same session
+# goes on on B, and Claude Code remembers the pair). Nejc's choice of
+# 2026-12-09: claude-focus advises Continue, not Copy.
+ACCOUNT_DIALOG = "This session belongs to another account"
+DIALOG_END = "Enter to confirm"
+CONTINUE_OPTION = re.compile(r"^[\s❯>]*(Continue\b.*?)\s*$", re.M)
+WHO = re.compile(r"^\s*(Started as|Logged in as)\s+(\S+)", re.M)
 LOCAL = ("<command-name>", "<command-message>", "<local-command-")  # a slash command run locally, not a prompt
 LOOK_BACK = 4 << 20  # bytes: how far back tail looks for the turn's prompt
 
@@ -187,6 +196,37 @@ def pending_why(failed):
     return f"its wake-up ended with an API error ({failed['error']}): sent again, waits for the turn"
 
 
+def account_dialog(screen):
+    """{"started", "signed_in", "option"} while a session's screen shows
+    Claude Code's account question with a Continue option (its label as
+    shown), else None."""
+    if not screen or ACCOUNT_DIALOG not in screen:
+        return None
+    dialog = screen[screen.index(ACCOUNT_DIALOG):]
+    dialog = dialog.split(DIALOG_END, 1)[0]
+    m = CONTINUE_OPTION.search(dialog)
+    if not m:
+        return None
+    who = dict(WHO.findall(dialog))
+    return {"started": who.get("Started as", ""), "signed_in": who.get("Logged in as", ""),
+            "option": " ".join(m.group(1).split())}
+
+
+def account_score(s, info, now_ms):
+    """The score of a session that waits in the account question: Continue,
+    the same session on the account signed in now (no scorer call; the
+    scorer advised Copy, which makes a new session)."""
+    accounts = f" (started as {info['started']}, signed in as {info['signed_in']})" \
+        if info["started"] and info["signed_in"] else ""
+    on = f" on {info['signed_in']}" if info["signed_in"] else " on the account signed in now"
+    return {"priority": 60, "kind": "action",
+            "ask": f"Claude Code asks which account it goes on with{accounts}: choose \"{info['option']}\". "
+                   f"The same session goes on{on}, without a copy.",
+            "effort_min": 1, "deadline": "", "pending_until": "", "level": 3, "level_p": 1.0, "company": "",
+            "confidence": 1.0, "cost_usd": None, "model": "none", "account_dialog": True,
+            "scored_for": s["statusSince"], "scored_at": int(now_ms)}
+
+
 def score(s, t, now_ms):
     """The score of a session whose last row is an API error: never
     "nothing", whatever its screen says (the scorer read the 2026-11-25 one
@@ -195,8 +235,8 @@ def score(s, t, now_ms):
     todo = {health.AUTH: "Log in again (/login), then type continue.",
             health.LIMIT: "A usage limit: type continue when it resets."}.get(kind, "Type continue to try again.")
     if OTHER_ACCOUNT.search(t.get("error") or ""):
-        todo = ("It began on another account: send it a message and choose the account. On the account "
-                "signed in now Claude Code goes on in a branch, which keeps its name and wait.")
+        todo = ("It began on another account: send it a message, then choose \"Continue, and don't ask "
+                "again\": the same session goes on on the account signed in now.")
     return {"priority": 70 if kind in (health.AUTH, health.LIMIT) else 60,
             "kind": "login" if kind == health.AUTH else "action",
             "ask": store.say(f"Its turn ended with an API error ({what}). {todo}"),

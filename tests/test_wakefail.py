@@ -217,6 +217,68 @@ class QueueTest(unittest.TestCase):
         ask = wakefail.score(row(), t, 0)["ask"]
         self.assertIn("began on another account", ask)
         self.assertNotIn("Type continue", ask)
+        self.assertIn("Continue, and don't ask again", ask)  # Nejc, 2026-12-09: not Copy
+        self.assertNotIn("branch", ask)
+
+
+SCREEN = """  Waiting for 2 background agents to finish
+────────────────────────────────────────────────
+  This session belongs to another account
+
+  Started as    a@example.com
+  Logged in as  b@example.com
+
+  ❯ Exit Claude Code
+    Change login
+    Copy to b@example.com and continue
+    Continue, and don't ask again for a@example.com → b@example.com
+
+  Enter to confirm · Esc to exit
+────────────────────────────────────────────────
+Background update waiting while this panel is open"""
+
+
+class AccountDialogTest(unittest.TestCase):
+    """2026-12-09: the scorer read this dialog and advised Copy, which makes a
+    new session; Nejc wants the same session to go on (Continue)."""
+
+    def test_it_reads_the_dialog(self):
+        self.assertEqual(wakefail.account_dialog(SCREEN), {
+            "started": "a@example.com", "signed_in": "b@example.com",
+            "option": "Continue, and don't ask again for a@example.com → b@example.com"})
+
+    def test_the_score_advises_continue(self):
+        sc = wakefail.account_score(row(), wakefail.account_dialog(SCREEN), 0)
+        self.assertIn('choose "Continue, and don\'t ask again for a@example.com → b@example.com"', sc["ask"])
+        self.assertIn("The same session goes on on b@example.com", sc["ask"])
+        self.assertNotIn("Copy", sc["ask"])
+        self.assertEqual((sc["kind"], sc["priority"]), ("action", 60))
+
+    def test_the_selected_option_too(self):
+        screen = SCREEN.replace("  ❯ Exit Claude Code", "    Exit Claude Code").replace(
+            "    Continue, and", "  ❯ Continue, and")
+        self.assertTrue(wakefail.account_dialog(screen)["option"].startswith("Continue, and don't ask again"))
+
+    def test_the_engine_scores_it_without_the_scorer(self):
+        app = appmod.App(None)
+        app.bridge = mock.Mock(pane_of=lambda s: "p1", user_pane=lambda: None,
+                               screen_text=mock.AsyncMock(return_value=SCREEN))
+        app.pane_of = lambda s: "p1"
+        s = dict(row("waiting"), key="acct", sessionId="acct")
+        never = mock.AsyncMock(side_effect=AssertionError("the scorer was called"))
+        with mock.patch.object(appmod.scorer, "score", never), \
+                mock.patch.object(appmod.sessions_mod, "transcript_path", return_value="/x/t.jsonl"), \
+                mock.patch.object(appmod.wakefail, "tail", return_value=None):
+            asyncio.run(app._score(s))
+        sc = store.load_state()["sessions"]["acct"]["score"]
+        self.assertTrue(sc["account_dialog"])
+        self.assertIn("Continue, and don't ask again", sc["ask"])
+
+    def test_nothing_without_the_dialog_or_a_continue_option(self):
+        self.assertIsNone(wakefail.account_dialog("❯ \n  Continue here once you're done in your browser."))
+        self.assertIsNone(wakefail.account_dialog(SCREEN.replace(
+            "    Continue, and don't ask again for a@example.com → b@example.com\n", "")))
+        self.assertIsNone(wakefail.account_dialog(""))
 
 
 class FakeBridge:

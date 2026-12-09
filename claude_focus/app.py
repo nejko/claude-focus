@@ -694,8 +694,11 @@ class App:
                     if pane:
                         screen = await self.bridge.screen_text(pane)
                     ended = await loop.run_in_executor(None, wakefail.tail, s["cwd"], s["sessionId"])
+                    account = wakefail.account_dialog(screen)
                     if ended:  # the turn ended with an API error: it needs the user, whatever the screen says
                         result = wakefail.score(s, ended, time.time() * 1000)
+                    elif account:  # Claude Code asks which account it goes on with
+                        result = wakefail.account_score(s, account, time.time() * 1000)
                     else:
                         last = await loop.run_in_executor(
                             None, sessions_mod.last_assistant_text, s["cwd"], s["sessionId"])
