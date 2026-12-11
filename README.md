@@ -830,6 +830,48 @@ config when set, else the server of the pane it runs in
 (`~/.config/herdr/herdr.sock`). Sessions in another herdr session or on a
 remote machine show without a pane.
 
+## Rex
+
+[Rex](https://www.superlogical.com/rex) is a terminal multiplexer with one
+server that owns every terminal, and an app that draws them: sessions, tabs
+and panes. claude-focus talks to the server through the `rex` command
+(`claude_focus/rex.py`; written for Rex 1.0.1, API revision 31). Run
+`claude-focus setup` in a Rex pane.
+
+**Finding a session's pane.** Rex knows each pane's program and its
+foreground process, so a session's pane is the one that runs its process, or
+an ancestor of it.
+
+**Going to a session.** Enter on a session asks the Rex app to show its
+session and tab, and focuses its pane. The app takes such a request only
+with Remote Control on (Rex's Settings, under General); setup checks it.
+
+**Keys.** Setup adds two actions and their keys to Rex's `init.lua`, between
+`-- claude-focus setup` markers that `claude-focus uninstall` removes, and
+reloads Rex's config: `ctrl+alt+n` runs `claude-focus go`, `ctrl+alt+f` runs
+`claude-focus show`. Set `rex_key_go` and `rex_key_focus_window` for other
+keys.
+
+**Free terminals** are the panes at a bare shell, as in herdr. A new tab
+opens in the session that the app shows.
+
+**Restarts.** Rex's server keeps its panes and resumes the Claude sessions
+in them, so `restore` and `reboot` only say so.
+
+**What Rex does not tell** (API revision 31):
+
+- Which session the app shows. claude-focus takes the session it last went
+  to, else the one its focus screen (or the key you pressed) is in. After
+  you change the session by hand, "your keys are in this pane" can be wrong
+  until the next jump.
+- When the focus moves. The focus screen looks every 2 s.
+- Rex has no pane metadata for other programs, so the queue does not show in
+  Rex's sidebar.
+
+**While iTerm2 is still open** with more Claude sessions than Rex, the
+background service picks iTerm2. Set `"terminal": "rex"` in
+`~/.claude-focus/config.json` to keep it on Rex.
+
 ## Claude Desktop
 
 Sessions in the Code tab of the Claude desktop app show in the queue like

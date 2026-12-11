@@ -36,7 +36,7 @@ import subprocess
 import sys
 import time
 
-from . import herdr, store, system, terminal
+from . import herdr, rex, store, system, terminal
 
 CLAUDE_DIR = os.path.normpath(os.path.expanduser("~/.claude"))
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
@@ -54,6 +54,9 @@ MARK_START = "<!-- claude-focus setup: start (claude-focus uninstall removes thi
 MARK_END = "<!-- claude-focus setup: end -->"
 KEYS_START = "# claude-focus setup: start (claude-focus uninstall removes this block)"
 KEYS_END = "# claude-focus setup: end"
+REX_CONFIG = rex.config_path()
+REX_KEYS_START = "-- claude-focus setup: start (claude-focus uninstall removes this block)"
+REX_KEYS_END = "-- claude-focus setup: end"
 BACKUP = ".before-claude-focus"
 GREEN_DARK, GREEN_LIGHT = (24, 97, 29), (205, 240, 205)
 SERVICE_WAIT = 30  # seconds to wait for the service to reach the terminal
@@ -460,6 +463,61 @@ class Setup:
         if not self.dry_run and herdr.call(path, "server.reload_config") is None:
             self.warn("herdr did not reload its config: reload it in herdr (prefix+shift+r)")
 
+    # 2 (Rex)
+    def rex_api(self):
+        pong = rex.ping()
+        if not pong:
+            self.warn("the Rex server does not answer. Start Rex, then run `claude-focus setup` again.")
+            self.todo.append("Start Rex, then run `claude-focus setup` again in one of its panes.")
+            return False
+        self.done(f"Rex {pong.get('rex_version')} API: connected ({rex.command()})")
+        if pong.get("api_revision") != rex.API:
+            self.warn(f"Rex speaks API revision {pong.get('api_revision')}; claude-focus was written for "
+                      f"{rex.API} (Rex 1.0.1), so some of it may not work")
+        remote = rex.remote_control()
+        if remote:
+            self.done("Rex Remote Control: on (claude-focus can show a session in the app)")
+        elif remote is False:
+            self.warn("Rex Remote Control is off: Enter on a session cannot show it in the app. Turn it on in "
+                      "Rex's Settings, under General.")
+            self.todo.append("Turn on Remote Control in Rex's Settings, under General.")
+        else:
+            self.warn("no Rex app is connected, so Remote Control could not be checked (Rex's Settings, General)")
+        return True
+
+    # 6 (Rex)
+    def rex_keys(self):
+        cfg = store.load_config()
+        go, show = cfg["rex_key_go"], cfg["rex_key_focus_window"]
+        path = REX_CONFIG
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        what = f"{go} goes to the session that needs you most, {show} shows the focus screen"
+        if REX_KEYS_START in text:
+            self.done(f"Rex keys: {what}")
+            return
+        taken = [k for k in (go, show) if f'"{k}"' in text or f"'{k}'" in text]
+        if taken:
+            self.warn(f"Rex keys not added: {', '.join(taken)} already bound in {path}. Set rex_key_go and "
+                      f"rex_key_focus_window in {store.CONFIG}, then run setup again.")
+            return
+        if not self.confirm(f"Add two Rex keys to {path}? {go}: go to the session that needs you most; "
+                            f"{show}: show the focus screen", True):
+            self.done("Rex keys: not added (run setup again to add them)")
+            return
+        block = rex.keys_block(command_path(), go, show, REX_KEYS_START, REX_KEYS_END)
+        if os.path.islink(path):  # managed elsewhere (dotfiles): a write would replace the link
+            self.warn(f"{path} is a link, so setup does not change it. Add these keys where it comes from, "
+                      f"then run `rex config reload`:\n\n{block}")
+            self.todo.append("Add the Rex keys that setup printed to your init.lua.")
+            return
+        self.change(f"add the Rex keys to {path}: {what}")
+        self.write(path, add_herdr_keys(text, block)[0])
+        if not self.dry_run:
+            try:
+                rex.run_now(["config", "reload"])
+            except rex.Error:
+                self.warn("Rex did not reload its config: run `rex config reload`")
+
     # 7
     def service(self, kind):
         from . import cli
@@ -500,7 +558,7 @@ class Setup:
 
     # 8
     def focus_window(self, kind, api, info):
-        where = "herdr tab" if kind == terminal.HERDR else "iTerm2 window"
+        where = {terminal.HERDR: "herdr tab", terminal.REX: "Rex tab"}.get(kind, "iTerm2 window")
         from . import update
         if info.get("focus_running"):
             self.done("the focus screen is open")
@@ -521,11 +579,20 @@ class Setup:
             self.run_desktop()
             return
         path = herdr.socket_path()
-        api = self.herdr_api(path) if kind == terminal.HERDR else self.iterm_api()
+        if kind == terminal.REX:
+            api = self.rex_api()
+        else:
+            api = self.herdr_api(path) if kind == terminal.HERDR else self.iterm_api()
         self.config()
         self.hook()
         self.rule()
-        if kind == terminal.HERDR:
+        if kind == terminal.REX:
+            from .restore import focus_pane
+            info = {"focus_running": bool(focus_pane())}
+            self.done("free terminals: every Rex pane at a bare shell prompt")
+            if api:
+                self.rex_keys()
+        elif kind == terminal.HERDR:
             from .restore import focus_pane
             info = {"focus_running": bool(focus_pane())}
             self.done("free terminals: every herdr pane at a bare shell prompt")
@@ -593,6 +660,16 @@ def uninstall(purge=False):
             _replace(HERDR_CONFIG, text)
             herdr.call(herdr.socket_path(), "server.reload_config")
             print(f"  - the herdr keys removed from {HERDR_CONFIG}")
+    rex_config = REX_CONFIG
+    if os.path.exists(rex_config):
+        text, changed = remove_rule(open(rex_config, encoding="utf-8").read(), REX_KEYS_START, REX_KEYS_END)
+        if changed:
+            _replace(rex_config, text)
+            try:
+                rex.run_now(["config", "reload"])
+            except rex.Error:
+                pass
+            print(f"  - the Rex keys removed from {rex_config}")
     claude = shutil.which("claude")
     if claude and _mod_installed(claude):
         _run([claude, "plugin", "uninstall", MOD_ID, "--json"])
@@ -700,6 +777,14 @@ def _open_focus_window(kind, command):
     if kind == terminal.HERDR:
         import asyncio
         return asyncio.run(herdr.Bridge().open_window([command]))
+    if kind == terminal.REX:
+        import asyncio
+
+        async def open_tab():
+            bridge = rex.Bridge()
+            await bridge.start()
+            return await bridge.open_window([command])
+        return asyncio.run(open_tab())
     import iterm2
 
     async def open_window(conn):

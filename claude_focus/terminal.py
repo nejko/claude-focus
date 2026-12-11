@@ -11,7 +11,7 @@ import sys
 
 from . import store, system
 
-ITERM, HERDR, DESKTOP = "iterm", "herdr", "desktop"
+ITERM, HERDR, REX, DESKTOP = "iterm", "herdr", "rex", "desktop"
 SHELLS = {"zsh", "bash", "fish", "sh", "tcsh", "ksh", "nu", "powershell", "pwsh", "cmd"}
 POWERSHELL = {"powershell", "pwsh"}
 DEFAULT_SHELL = "powershell" if system.WINDOWS else "sh"  # a new pane's shell when its program is not known
@@ -74,10 +74,10 @@ def iterm_running():
 
 
 def where_sessions_run(pids, ps_out=None):
-    """{"herdr": n, "iterm": m}: how many of these processes run in a herdr
-    pane and how many in an iTerm2 pane, from their parent processes (a pane's
-    shell is a child of the herdr server, or of iTerm2). Needs no API and no
-    permission."""
+    """{"herdr": n, "iterm": m, "rex": k}: how many of these processes run in a
+    herdr pane, an iTerm2 pane and a Rex pane, from their parent processes (a
+    pane's shell is a child of the herdr server, of iTerm2, or of the Rex
+    server). Needs no API and no permission."""
     parent, comm = {}, {}
     if ps_out is None and system.WINDOWS:
         for pid, (ppid, name, _) in system.processes().items():
@@ -89,12 +89,15 @@ def where_sessions_run(pids, ps_out=None):
             parts = line.split(None, 2)
             if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
                 parent[int(parts[0])], comm[int(parts[0])] = int(parts[1]), parts[2].strip()
-    counts = {HERDR: 0, ITERM: 0}
+    counts = {HERDR: 0, ITERM: 0, REX: 0}
     for pid in pids:
         for _ in range(64):  # a process tree is never this deep; a cycle never ends
             name = comm.get(pid, "")
             if os.path.basename(name) == "herdr":
                 counts[HERDR] += 1
+                break
+            if os.path.basename(name) == "rex":  # the Rex server: .../Rex Server.app/Contents/MacOS/rex
+                counts[REX] += 1
                 break
             if "iTerm" in name:
                 counts[ITERM] += 1
@@ -116,23 +119,29 @@ def detect(cfg=None, current=None):
     None: nothing runs."""
     cfg = cfg or store.load_config()
     choice = cfg.get("terminal") or "auto"
-    if choice in (ITERM, HERDR, DESKTOP):
+    if choice in (ITERM, HERDR, REX, DESKTOP):
         return choice
     # herdr first: its panes can inherit ITERM_SESSION_ID from the terminal that started its server.
+    # Then Rex, for the same reason (a Rex server that an iTerm2 pane started).
     if os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_SOCKET_PATH"):
         return HERDR
+    if os.environ.get("REX_BLOCK"):
+        return REX
     if os.environ.get("ITERM_SESSION_ID"):
         return ITERM
-    from . import herdr
-    herdr_up, iterm_up = herdr.ping(herdr.socket_path(cfg)) is not None, iterm_running()
-    if herdr_up and iterm_up:
+    from . import herdr, rex
+    up = [kind for kind, runs in ((HERDR, herdr.ping(herdr.socket_path(cfg)) is not None),
+                                  (REX, rex.ping(cfg) is not None), (ITERM, iterm_running())) if runs]
+    if len(up) > 1:
         from . import sessions as sessions_mod
         n = where_sessions_run([s["pid"] for s in sessions_mod.list_sessions() or []])
-        if n[ITERM] == n[HERDR] and current in (ITERM, HERDR):
+        most = max(n.get(kind, 0) for kind in up)
+        best = [kind for kind in up if n.get(kind, 0) == most]
+        if len(best) > 1 and current in best:
             return current  # a tie (0 and 0 too) never moves the service
-        return ITERM if n[ITERM] > n[HERDR] else HERDR
-    if herdr_up or iterm_up:
-        return HERDR if herdr_up else ITERM
+        return best[0]      # on a tie without one: herdr, then Rex, then iTerm2
+    if up:
+        return up[0]
     from . import desktop
     return DESKTOP if desktop.running() else None
 
@@ -140,7 +149,11 @@ def detect(cfg=None, current=None):
 def describe(kind, cfg=None):
     """One line for `claude-focus status` and setup."""
     cfg = cfg or store.load_config()
-    how = "set in config.json" if cfg.get("terminal") in (ITERM, HERDR, DESKTOP) else "detected"
+    how = "set in config.json" if cfg.get("terminal") in (ITERM, HERDR, REX, DESKTOP) else "detected"
+    if kind == REX:
+        from . import rex
+        pong = rex.ping(cfg)
+        return f"Rex {pong.get('rex_version')} ({how})" if pong else f"Rex (not answering) ({how})"
     if kind == HERDR:
         from . import herdr
         path = herdr.socket_path(cfg)
@@ -160,6 +173,9 @@ def run(fn, kind=None):
     kind = kind or detect()
     if kind == HERDR:
         from .herdr import Bridge
+        return asyncio.run(fn(Bridge()))
+    if kind == REX:
+        from .rex import Bridge
         return asyncio.run(fn(Bridge()))
     if kind == ITERM:
         import iterm2
