@@ -306,6 +306,8 @@ screen has the keys, its title bar is green (in a theme, the theme's color).
 | ↑ ↓ (or k j) | Select another row. The list wraps: ↓ on the last row selects the first, ↑ on the first selects the last |
 | / | Find: type, and the list keeps only the sessions whose name, folder or text has what you typed (case does not matter), marked where it is; the first one is selected. ↑ ↓ select among them, Enter goes to the selected session, Esc ends the find: the whole list again, with the selection on that session (so s, x or z act on it) |
 | n | Start a new session: choose a folder for the first free terminal |
+| v | The next view: All, Work, Personal (see "Work and personal") |
+| w | The selected session is work, personal, or again what the model chose; your choice holds for its folder too (see "Work and personal") |
 | Esc | Select the top of the queue again |
 | s | Snooze the selected session: 1 h, 3 h, tomorrow 09:00, Monday 09:00, or a time you type |
 | u | Unwait: end a snooze, a pending wait or a "done" mark |
@@ -333,6 +335,23 @@ After Enter on a session that asks a question (AskUserQuestion), the focus
 screen comes back to the front when you submit the answers. It stays in the
 session when you press Esc or pick "Chat about this", when the dialog was a
 permission prompt, and when you went to another pane or app first.
+
+### Work and personal
+
+The list shows all sessions, only the work ones, or only the personal ones:
+`v` steps through the views All, Work and Personal, and the title says which
+one is on (`CLAUDE FOCUS · WORK`). The view stays when the screen opens
+again, and it holds for going to the top too (Esc and Enter, ⌃⌥N,
+`claude-focus go`). Free terminals are in every view.
+
+A model (`realm_model`, Haiku by default) sorts each session once, from its
+name, folder, first prompt and last answer. `w` overrides it: the first press
+moves the session to the other side, the second to the first side as your
+own choice, the third back to the model. Your choice holds for the session's
+folder too, so later sessions there need no sorting. In the All view a
+personal session has the tag `personal`; a session you sorted has `✎` in
+every view. A session that is not sorted yet (a new one, or with
+`"realm_model": ""`) is in every view.
 
 ## Scoring
 
@@ -1049,6 +1068,8 @@ focus screen opens again.
 | `jev_model` | `"jev-latest"` | The model of the jev scorer |
 | `ask_model` | `"claude-haiku-5-5"` | With jev: the model that writes the one-line request (`""` = off) |
 | `history_model` | `"claude-haiku-5-5"` | The model that describes past sessions for the search (`""` = off; see "Past sessions") |
+| `realm_model` | `"claude-haiku-5-5"` | The model that sorts sessions into work and personal (`""` = off; see "Work and personal") |
+| `view` | `"all"` | The view of the list: `"all"`, `"work"` or `"personal"` (key `v`) |
 | `confirm_close` | `true` | `x` asks y before it closes a session; `false` closes it at once |
 | `ask_nudge` | `false` | When a turn's text leaves you a decision or a step (scored decision, action, review or login) but asks no question, type a reminder into the session's empty prompt to ask with AskUserQuestion; at most once in 30 minutes per session, never into one you are in or one that waits |
 | `check_updates` | `true` | Look on PyPI once a day for a new version (see "Upgrade") |

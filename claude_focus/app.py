@@ -18,7 +18,7 @@ from . import __version__, asks, history, restore, scorer, sessions as sessions_
 from . import desktop, lang, snapshot, themes, update, watch
 from . import health
 from . import sleep as sleeping
-from . import tabname, wakefail
+from . import realm, tabname, wakefail
 from .look import B, R, bg, fg, fit, mix, width
 from .screen import EMPTY, OTHER
 from .terminal import shell_name, start_command
@@ -78,6 +78,8 @@ SETTINGS = [
     ("scorer", ["jev", "claude"], "who scores the sessions (jev needs a TypeSafe or OpenRouter key)"),
     ("ask_model", ["claude-haiku-5-5", ""], "with jev: the model that writes the one-line request"),
     ("history_model", ["claude-haiku-5-5", ""], "the model that describes past sessions for the search"),
+    ("view", list(realm.VIEWS), "which sessions the list shows: all, work or personal (key v)"),
+    ("realm_model", ["claude-haiku-5-5", ""], "the model that sorts sessions into work and personal (key w overrides)"),
     ("check_updates", bool, "look on PyPI once a day for a new version"),
     ("auto_update", bool, "install a new version by itself: at night or after logon, never while a session works"),
     ("claude_md_notice", bool, "tell a session when ~/.claude/CLAUDE.md changed"),
@@ -251,6 +253,8 @@ class App:
         self.view = None
         self.scoring = set()      # state keys being scored now
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
+        self.realm_tried = {}     # state key -> when the model last sorted it (realm.RETRY_S)
+        self.sorting = False      # a realm.classify call runs (one at a time)
         self.probing = False      # scorer.probe runs (no session to score after an outage)
         self.checking = set()     # session ids whose pending check runs now
         self.sem = asyncio.Semaphore(self.cfg["scorer_parallel"])
@@ -375,6 +379,7 @@ class App:
         if self.engine:
             await self._sleep_tick(state)
             self._schedule_scores(state)
+            self._schedule_realm(state)
             await self._index_tick()
             self._write_status()
             self._write_queue()
@@ -673,6 +678,30 @@ class App:
         for s in todo:
             self.scoring.add(s["key"])
             self._spawn(self._score(s))
+
+    def _schedule_realm(self, state):
+        """One session at a time that is not sorted into work or personal
+        yet (realm.of): the model sorts it (realm.classify)."""
+        if self.sorting or not self.cfg.get("realm_model"):
+            return
+        now = time.time()
+        for s in sorted(self.sessions, key=lambda s: -s.get("statusSince", 0)):
+            if not s.get("cwd") or realm.of(state, s)[0] or now - self.realm_tried.get(s["key"], 0) < realm.RETRY_S:
+                continue
+            self.sorting = True
+            self.realm_tried[s["key"]] = now
+            self._spawn(self._sort_realm(s))
+            return
+
+    async def _sort_realm(self, s):
+        try:
+            r = await realm.classify(s, self.cfg)
+            if r:
+                store.update_state(lambda st: st["sessions"].setdefault(s["key"], {}).__setitem__("realm", r))
+                store.log(f"realm of {s.get('name')}: {r} (the model)")
+        finally:
+            self.sorting = False
+            self.poll_now.set()
 
     async def _probe(self):
         try:
@@ -1712,10 +1741,21 @@ class App:
         text = self._row_parts(sec, item, path_col=True)[4]
         return item["s"].get("name") or "", self._path(sec, item), text
 
+    def in_view(self):
+        """The queue in the chosen view (config "view", key v): all sessions,
+        or only the work or the personal ones; one not sorted yet is in every
+        view (realm.shows). Free terminals are in every view."""
+        v, view = self.view or {}, self.cfg.get("view")
+        if view not in realm.REALMS:
+            return v
+        return dict(v, **{sec: [i for i in v.get(sec) or [] if sec == "terminals" or realm.shows(i.get("realm"), view)]
+                          for sec, _ in SECTIONS})
+
     def shown(self):
-        """The view as the list shows it: with a find (/), only the rows whose
-        name, folder or text has what the user typed, ignoring case."""
-        v, query = self.view or {}, self.finding()
+        """The view as the list shows it: the chosen view (in_view), and with
+        a find (/) only the rows whose name, folder or text has what the user
+        typed, ignoring case."""
+        v, query = self.in_view(), self.finding()
         if not query:
             return v
         return dict(v, **{sec: [i for i in v.get(sec) or []
@@ -1733,6 +1773,10 @@ class App:
             for sec, i in self.rows():
                 if i["s"]["key"] == self.sel:
                     return sec, i
+            for sec, _ in SECTIONS:  # named outside the view (`claude-focus go <session>`, select)
+                for i in (self.view or {}).get(sec) or []:
+                    if i["s"]["key"] == self.sel:
+                        return sec, i
         v = self.shown()
         for sec in ("need", "todo"):
             if v.get(sec):
@@ -1748,7 +1792,8 @@ class App:
         FREE in this process, so go goes there (2026-12-01: go to a test
         session that needed nothing ended with "no session")."""
         hidden = (self.view or {}).get("hidden") or []
-        rows = [i["s"] for sec, i in self.rows() if sec != "terminals"] + [i["s"] for i in hidden]
+        rows = [i["s"] for sec, _ in SECTIONS if sec != "terminals"  # every session, also outside the view
+                for i in (self.view or {}).get(sec) or []] + [i["s"] for i in hidden]
         hits = [s for s in rows if s["sessionId"] == ref] or \
                [s for s in rows if len(ref) >= 6 and s["sessionId"].startswith(ref)] or \
                [s for s in rows if s.get("name") == ref]
@@ -2125,6 +2170,33 @@ class App:
             new = choices[(choices.index(value) + 1) % len(choices)] if value in choices else choices[0]
         self.save_setting(key, new)
 
+    def next_view(self):
+        """v: all sessions, then the work ones, then the personal ones."""
+        view = realm.next_view(self.cfg.get("view"))
+        store.set_config("view", view)
+        self.cfg["view"], self.cfg_mtime, self.sel = view, store.config_mtime(), None
+        n = sum(len(self.in_view().get(sec) or []) for sec, _ in SECTIONS if sec != "terminals")
+        self.flash(f"View: {realm.LABEL[view]} ({n} sessions). v: the next view.")
+        store.log(f"view {view}")
+
+    def set_realm(self, item):
+        """w: the selected session is work, then personal, then the model's
+        choice again (realm.next_choice). The choice holds for its folder too."""
+        s = item["s"]
+        new = realm.next_choice(store.load_state(), s)
+        store.update_state(lambda st: realm.set_choice(st, s, new))
+        state = store.load_state()
+        item["realm"], item["realm_by"] = r, _ = realm.of(state, s)
+        if new:
+            nxt = realm.next_choice(state, s)
+            where = short_path(s.get("cwd")) if s.get("cwd") else "its folder"
+            self.flash(f"{s.get('name')}: {realm.LABEL[new]} (your choice, also for the sessions in {where}). "
+                       f"w again: {realm.LABEL[nxt] if nxt else 'the model chooses'}.")
+        else:
+            self.flash(f"{s.get('name')}: the model chooses again ({realm.LABEL[r] if r else 'not sorted yet'}).")
+        store.log(f"realm of {s.get('name')}: {new or 'the model'} (set by the user, also for {s.get('cwd')})")
+        self.poll_now.set()
+
     def save_setting(self, key, value):
         """A setting into config.json and into use at once; the service reads
         the changed file at its next poll."""
@@ -2286,7 +2358,11 @@ class App:
                 self.theme_step(1 if key == "t" else -1)
             elif key == "i":
                 self.mode, self.set_edit = "settings", False
-            elif sec == "terminals" and key in ("s", "p", "d", "u", "r", "x"):
+            elif key == "v":
+                self.next_view()
+            elif key == "w" and item and sec != "terminals":
+                self.set_realm(item)
+            elif sec == "terminals" and key in ("s", "p", "d", "u", "r", "x", "w"):
                 self.flash("A free terminal: Enter starts a new session in it.")
             elif key == "x" and item:
                 await self.ask_close(item)
@@ -2557,6 +2633,9 @@ class App:
                         else f"{alert}no pane{R}")
         if item["e"].get("keep_awake"):
             tags.append(f"{dim}☀ kept awake{R}")
+        r, by = item.get("realm"), item.get("realm_by")
+        if r and (by == "you" or (r == "personal" and self.cfg.get("view") not in realm.REALMS)):
+            tags.append(f"{dim}{'✎ ' if by == 'you' else ''}{r}{R}")  # personal in All; your choice in every view
         return lead, age, kind, tags, text
 
     def row(self, sec, item, w, selected=False):
@@ -2630,15 +2709,17 @@ class App:
         if not self.engine:
             extra.append("service" if self.remote.get("mode") == "service" else "engine in another window")
         clock = now.strftime("%H:%M")
+        view = self.cfg.get("view")
+        title = "CLAUDE FOCUS" + (f" · {realm.LABEL[view].upper()}" if view in realm.REALMS else "")
         if self.focused:  # a full-width green bar: this window gets the keys
             right = "   ".join([f"{n} {COUNT_LABEL[sec]}" for sec, n in counts] + extra + [clock])
-            gap = " " * max(1, w - 14 - len(right))
+            gap = " " * max(1, w - len(title) - 2 - len(right))
             bar = fg(P["bar"][0]) + bg(P["bar"][1]) + B if P.get("bar") else FOCUS_BAR
-            return f"{bar} CLAUDE FOCUS{gap}{right} {R}"
+            return f"{bar} {title}{gap}{right} {R}"
         parts = [f"{fg(P[sec]) if n else fg(P['faint'])}{B}{n}{R} {fg(P['dim'])}{COUNT_LABEL[sec]}{R}"
                  for sec, n in counts]
         right = "   ".join(parts + [f"{fg(P['dim'])}{x}{R}" for x in extra] + [f"{fg(P['text'])}{clock}{R}"])
-        left = f" {fg(P['text'])}{B}CLAUDE FOCUS{R}"
+        left = f" {fg(P['text'])}{B}{title}{R}"
         return left + " " * max(1, w - width(left) - width(right) - 1) + right + " "
 
     def _folder_lines(self, w, room):
@@ -2804,7 +2885,7 @@ class App:
         P = self.pal
         v = self.view or {"need": [], "todo": [], "working": [], "pending": [], "free": [], "terminals": []}
         now = dt.datetime.now()
-        top_lines = [self._title_line(v, w, now)]  # the counts of all sessions, also while / filters
+        top_lines = [self._title_line(self.in_view() if self.view else v, w, now)]  # the view's counts, also while / filters
         v = dict(v, **self.shown()) if self.view else v
         trouble = self.scorer_error()
         said = health.line(trouble) if isinstance(trouble, dict) else (
@@ -2911,7 +2992,7 @@ class App:
             return "  " + self._sep().join([self._key("y", "open them"), self._key("n", "no, do not offer this layout again"),
                                      self._key("esc", "back")])
         if self.mode == "find":
-            n, total = len(self.rows()), sum(len((self.view or {}).get(sec) or []) for sec, _ in SECTIONS)
+            n, total = len(self.rows()), sum(len(self.in_view().get(sec) or []) for sec, _ in SECTIONS)
             count = (f"{n} of {total}" if self.query else "name, folder or text; case does not matter")
             return (f"  {fg(P['text'])}{B}/{R}{fg(P['text'])}{self.query}█{R}  {fg(P['dim'])}{count}{R}   "
                     + self._sep().join([self._key("↑↓", "select"), self._key("⏎", "go"),
@@ -2958,7 +3039,9 @@ class App:
             return "  " + self._sep().join([self._key("⏎", what),
                                      self._key("↑↓", "select"), self._key("tab", "just go to the terminal"),
                                      self._key("esc", "cancel")])
-        keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("/", "find"), ("n", "new session"), ("s", "snooze"),
+        keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("/", "find"),
+                ("v", f"view: {realm.LABEL.get(self.cfg.get('view'), 'All')}"), ("w", "work/personal"),
+                ("n", "new session"), ("s", "snooze"),
                 ("u", "unwait"), ("p", "priority"), ("d", "done"), ("x", "close"), ("z", "sleep/wake"),
                 ("r", "rescore"), ("t", "theme"), ("i", "settings"), ("q", "quit")]
         if self.update_v:

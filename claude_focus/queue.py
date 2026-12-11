@@ -2,7 +2,7 @@
 and compute the effective priority. No I/O here, so tests can drive it."""
 import datetime as dt
 
-from . import wakefail
+from . import realm, wakefail
 from . import lang  # its texts in the language of cfg: no I/O either
 
 UNSCORED_PRIORITY = 50
@@ -183,6 +183,7 @@ def classify(sessions, state, now, cfg):
         e = entry(state, s["key"])
         stamp = s["statusSince"]
         item = {"s": s, "e": e, "score": e.get("score"), "fresh": fresh_score(e, stamp)}
+        item["realm"], item["realm_by"] = realm.of(state, s)  # work or personal (the view, key w)
         # A shell session that waits, has an undelivered wake-up, or asks the
         # user goes where an idle one would; else it works on its shells.
         # A question queued with claude-focus ask waits for the user under YOUR

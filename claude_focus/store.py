@@ -25,6 +25,8 @@ DEFAULT_CONFIG = {
     "scorer_model": "claude-sonnet-5-5",  # used only when scorer is "claude"
     "ask_model": "claude-haiku-5-5",    # with jev: writes the one-line request ("" = only ask.extract)
     "history_model": "claude-haiku-5-5",  # describes past sessions for the picker's search ("" = no descriptions)
+    "realm_model": "claude-haiku-5-5",  # sorts sessions into work and personal (realm.py; "" = not sorted)
+    "view": "all",                      # the focus screen shows all, work or personal sessions (key v)
     "check_updates": True,              # look on PyPI once a day for a new version (U installs it)
     "ask_nudge": False,                 # type a reminder into a session whose text left a decision, not a question
     "confirm_close": True,              # x asks y before it types /exit into the session (false: x closes at once)
