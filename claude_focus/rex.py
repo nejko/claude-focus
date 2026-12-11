@@ -39,7 +39,8 @@ TIMEOUT = 10              # seconds for one request
 GONE_AFTER = 10           # failed refreshes in a row before the bridge gives up (the server stopped)
 FRONT_SECONDS = 1.0       # how long the answer "is the Rex app the front app" is kept
 THEME_SECONDS = 30
-FOCUS_RECHECK = 2.0       # seconds between two looks at the focus: Rex sends no event for it
+TREE_SECONDS = 30         # how long the process tree is kept when no process is new
+FOCUS_RECHECK = 2.0      # seconds between two looks at the focus: Rex sends no event for it
 SHELL_WAIT = 5.0          # seconds a new tab may take to start its shell
 TAIL_BYTES = 32000        # how much of a pane's screen (with its colors) is read, from the end
 TERMINAL = "com.superlogical.terminal"
@@ -95,6 +96,34 @@ local r, err2 = rex.call("com.superlogical.terminal.blob_read", { session_id = a
   args = { id = f.id, offset = math.max(0, (f.total or 0) - a.bytes), max_bytes = a.bytes } })
 if not r then return { error = tostring(err2) } end
 return { text = r.data, cut = (f.total or 0) > a.bytes }
+"""
+
+# The focused pane of a session's active tab.
+FOCUS = """
+local a = rex.args
+rex.call("session.attach", { session_id = a.session })
+local v = rex.call("session.view", { session_id = a.session })
+for _, w in ipairs(v and v.windows or {}) do
+  if w.window_id == v.active_window_id then return { focused = w.focused_block_id } end
+end
+return {}
+"""
+
+# Go to a pane: each app shows its session and tab, the pane takes the focus, and fills its tab.
+GO = """
+local a = rex.args
+local out = { shown = false, refused = nil }
+for _, client in ipairs(a.apps) do
+  local _, err = rex.call("client.perform", { client_id = client, action = "session.select", origin = "api",
+    args = { session_id = a.session, window_id = a.window } })
+  if err then out.refused = tostring(err) else out.shown = true end
+end
+rex.call("session.attach", { session_id = a.session })
+local _, err = rex.call("session.focus_block", { session_id = a.session, block_id = a.block })
+if err then out.error = tostring(err) return out end
+if a.zoom then rex.call("session.zoom_block", { session_id = a.session, block_id = a.block, zoom = true }) end
+out.focused = true
+return out
 """
 
 # One API call in a session: {result} or {error}.
@@ -273,14 +302,21 @@ class Bridge:
         self.cfg = cfg or store.load_config()
         self.version = None
         self.panes = {}         # pane id -> row of PANES
-        self.by_pid = {}        # pid of a pane's program or foreground process -> pane id
-        self.tree = {}          # pid -> parent pid of every process, as of the last refresh
+        self.by_pid = {}        # pid of a process between a pane's program and its foreground -> pane id
+        self.tree = {}          # pid -> parent pid of every process, as of tree_at
+        self.tree_at = 0
+        self.tree_stale = True  # a pid was asked for that the tree does not hold: read it at the next refresh
         self.apps = []          # the Rex apps connected to the server: {"client_id", "pid"}
         self.failures = 0
         self.front = (0, None)  # (Unix s, is a Rex app the front app)
         self.dark = (0, "dark")
         self.shown = None       # the session the app shows, as far as claude-focus knows (see the module's text)
+        self.shown_at = 0       # the time of the file that self.shown was read from (shown_file)
+        self.refreshed = 0      # when the last refresh ended
+        self.refreshing = None  # the refresh that runs now: a second caller waits for it
+        self.new_rows = {}      # pane id -> row of the tabs that _new_tab made and a refresh has not listed yet
         self.made_tabs = {}     # pane id -> window id of the tabs that new_terminal made
+        self.told_remote = False
 
     async def _do(self, fn, *args):
         return await asyncio.get_event_loop().run_in_executor(None, fn, *args)
@@ -289,28 +325,71 @@ class Bridge:
         return await self._do(call_now, method, params, session, self.cfg)
 
     async def start(self):
-        pong = await self._do(ping, self.cfg)
-        if pong is None:
-            raise Error("no Rex server answers")
-        self.version = pong.get("rex_version") or pong.get("version")
-        if pong.get("api_revision") != API:
-            store.log(f"Rex {self.version} speaks API revision {pong.get('api_revision')}; claude-focus was "
-                      f"written for {API}, so some calls may fail")
-        own = self.own_pane()
-        if own:
+        """Connect: a first refresh, which also says whether a server answers.
+        In a Rex pane (the focus screen, or a Rex key, which passes the pane
+        the user was in), the app shows that pane's session."""
+        try:
             await self.refresh()
-            self.shown = (self.panes.get(own) or {}).get("session_id")
+        except (KeyError, TypeError):
+            raise Error("no Rex server answers") from None
+        own = self.panes.get(self.own_pane())
+        if own:
+            self._remember(own["session_id"])
 
     def own_pane(self):
         """The Rex pane this process runs in ("" outside Rex)."""
         return os.environ.get("REX_BLOCK", "")
 
-    async def refresh(self):
-        """Learn every pane and its processes. After GONE_AFTER failures in a
-        row, the server has stopped: SystemExit, and launchd starts the
-        service again, which waits for a terminal."""
+    # ---- the session the app shows ---------------------------------------
+    # Rex does not tell it, so the process that learns it (a jump, a Rex key, the focus screen
+    # at its start) writes it down for the others: the background service types wake-ups and
+    # must know which pane the user is in.
+
+    @staticmethod
+    def shown_file():
+        return os.path.join(store.DIR, "rex_shown.json")
+
+    def _remember(self, session):
+        self.shown = session
         try:
-            found, tree = await asyncio.gather(self._do(lua_now, PANES, None, self.cfg), self._do(parents))
+            os.makedirs(store.DIR, exist_ok=True)
+            tmp = self.shown_file() + f".{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"session": session, "at": time.time()}, f)
+            os.replace(tmp, self.shown_file())
+            self.shown_at = os.path.getmtime(self.shown_file())
+        except OSError:
+            pass
+
+    def _recall(self):
+        """Take the shown session that another process wrote down since."""
+        try:
+            at = os.path.getmtime(self.shown_file())
+            if at > self.shown_at:
+                with open(self.shown_file(), encoding="utf-8") as f:
+                    self.shown, self.shown_at = json.load(f).get("session"), at
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    async def refresh(self, max_age=0.3):
+        """Learn every pane and its processes; a refresh that ended less than
+        max_age seconds ago stands, and one that runs now is waited for.
+        After GONE_AFTER failures in a row, the server has stopped:
+        SystemExit, and launchd starts the service again, which waits for a
+        terminal."""
+        if self.refreshing is not None:
+            return await asyncio.shield(self.refreshing)
+        if time.time() - self.refreshed < max_age:
+            return
+        self.refreshing = asyncio.ensure_future(self._refresh())
+        try:
+            await asyncio.shield(self.refreshing)
+        finally:
+            self.refreshing = None
+
+    async def _refresh(self):
+        try:
+            found = await self._do(lua_now, PANES, None, self.cfg)
             rows = found["panes"] or []
         except (Error, KeyError, TypeError):
             self.failures += 1
@@ -318,31 +397,65 @@ class Bridge:
                 raise SystemExit("the Rex server does not answer")
             raise
         self.failures = 0
-        panes, by_pid = {}, {}
-        for r in rows:
-            panes[r["pane_id"]] = r
-            for p in (r.get("child"), r.get("foreground")):
-                if p and p.get("pid"):
-                    by_pid[p["pid"]] = r["pane_id"]
-        self.panes, self.by_pid, self.apps, self.tree = panes, by_pid, found.get("apps") or [], tree
+        panes = {r["pane_id"]: r for r in rows}
+        for pane in [p for p in self.new_rows if p in panes]:
+            del self.new_rows[pane]
+        panes.update(self.new_rows)  # a tab made a moment ago, which this answer was too early for
+        # `ps` costs as much as the request to Rex, so only when a process is new (or seldom).
+        pids = [(r.get(k) or {}).get("pid") for r in panes.values() for k in ("child", "foreground")]
+        if self.tree_stale or time.time() - self.tree_at > TREE_SECONDS or any(p and p not in self.tree for p in pids):
+            self.tree, self.tree_at, self.tree_stale = await self._do(parents), time.time(), False
+        self.panes, self.apps = panes, found.get("apps") or []
+        self.by_pid = self._chains(panes, self.tree)
+        self._recall()
         await self._front()  # after the apps are known: the front app is one of them, or not
+        self.refreshed = time.time()
+
+    @staticmethod
+    def _chains(panes, tree):
+        """{pid: pane id} of every process from a pane's foreground up to
+        the pane's program (claude, its shell, login)."""
+        out = {}
+        for pane, r in panes.items():
+            top = (r.get("child") or {}).get("pid")
+            pid = (r.get("foreground") or {}).get("pid") or top
+            for _ in range(64):  # a process tree is never this deep; a cycle never ends
+                if not pid or pid <= 1:
+                    break
+                out[pid] = pane
+                if pid == top:
+                    break
+                pid = tree.get(pid, 1)
+            if top:
+                out[top] = pane
+        return out
 
     def pane_of(self, s, tree=None):
-        """The pane that runs the session's process: in its foreground, or as
-        a descendant of the pane's program (Claude Code suspended with
-        Ctrl-Z, or started by a wrapper)."""
+        """The pane that runs the session's process: in the pane's
+        foreground, between it and the pane's shell (a wrapper), or below the
+        foreground. A process that only shares the pane's shell (Claude Code
+        suspended with Ctrl-Z) has the pane while the shell is in front, and
+        none while another program is: what is typed there would reach that
+        program (a wake-up of the suspended session, typed into the session
+        that runs in front)."""
         pid = s.get("pid")
-        if pid in self.by_pid:
-            return self.by_pid[pid]
         if not pid:
             return None
         # The tree of the last refresh: the focus screen asks for every row at every key, and one
         # `ps` each took the keys more than a second with 27 sessions outside Rex (2026-12-11).
-        tree = self.tree if tree is None else tree
+        if tree is None:
+            tree = self.tree
+            if pid not in tree:
+                self.tree_stale = True
+        if pid in self.by_pid:
+            return self.by_pid[pid]
         for _ in range(64):  # a process tree is never this deep; a cycle never ends
             pid, before = tree.get(pid, 1), pid
-            if pid in self.by_pid:
-                return self.by_pid[pid]
+            pane = self.by_pid.get(pid)
+            if pane:
+                row = self.panes.get(pane) or {}
+                front = (row.get("foreground") or {}).get("pid")
+                return pane if pid == front or shell_name(job_of(row)) else None
             if pid <= 1 or pid == before:
                 return None
         return None
@@ -366,16 +479,19 @@ class Bridge:
     async def has_focus(self, pane):
         """True when a Rex app is the front app and the pane is the focused
         one of the session the app shows."""
-        if not pane:
-            return False
-        try:
-            await self.refresh()
-        except (Error, KeyError, TypeError):
-            return False
         row = self.panes.get(pane)
-        if not row or not row.get("focused") or await self._front(fresh=True) is False:
+        if not row:
             return False
-        return self.shown in (None, row["session_id"])
+        if await self._front(fresh=True) is False:
+            return False  # another app is in front: nothing to ask Rex
+        self._recall()
+        if self.shown not in (None, row["session_id"]):
+            return False
+        try:  # the one session's focus: no processes, no ps (the focus screen asks every 2 s)
+            got = await self._do(lua_now, FOCUS, {"session": row["session_id"]}, self.cfg)
+        except Error:
+            return False
+        return isinstance(got, dict) and got.get("focused") == pane
 
     async def pane_info(self):
         """(pane id, where, profile, folder, program) for every pane of the last
@@ -472,27 +588,27 @@ class Bridge:
         if not row:
             store.log(f"Rex: go to {pane} failed: no such pane")
             return False
-        session, shown = row["session_id"], False
-        for app in self.apps:
-            try:
-                await self.call("client.perform", {
-                    "client_id": app["client_id"], "action": "session.select", "origin": "api",
-                    "args": {"session_id": session, "window_id": row["window_id"]}})
-                shown = True
-            except Error as ex:
-                store.log(f"Rex: the app did not show the session of {pane}: {ex}")
-        try:
-            await self.call("session.focus_block", {"session_id": session, "block_id": pane}, session)
-            if zoom and (row.get("panes_in_window") or 1) > 1:
-                await self.call("session.zoom_block", {"session_id": session, "block_id": pane, "zoom": True}, session)
+        session = row["session_id"]
+        try:  # one request for the three calls: Enter waits for it
+            got = await self._do(lua_now, GO, {
+                "apps": [a["client_id"] for a in self.apps], "session": session, "window": row["window_id"],
+                "block": pane, "zoom": bool(zoom and (row.get("panes_in_window") or 1) > 1)}, self.cfg)
         except Error as ex:
-            store.log(f"Rex: go to {pane} failed: {ex}")
+            got = {"error": str(ex)}
+        if not isinstance(got, dict) or not got.get("focused"):
+            store.log(f"Rex: go to {pane} failed: {got.get('error') if isinstance(got, dict) else got}")
             return False
-        if shown:
-            self.shown = session
+        if got.get("shown"):
+            self._remember(session)
+        elif self.apps and not self.told_remote:
+            # The pane has the focus in its session, but the app still shows another one.
+            self.told_remote = True
+            store.log(f"Rex: the app did not show the session of {pane}: {got.get('refused')}")
+            await self.notify("Rex did not switch to the session. Turn on Remote Control in Rex's Settings, "
+                              "under General.")
         if await self._front(fresh=True) is False:
             await self._do(self._activate)
-        return shown or not self.apps
+        return True
 
     def _activate(self):
         """Bring the Rex app in front of the other apps (macOS)."""
@@ -543,15 +659,19 @@ class Bridge:
             params["window_label"] = label
         made = await self.call("session.new_window", params, session)
         pane, window = made["block_ids"][0], made.get("window_id")
-        self.panes[pane] = {"pane_id": pane, "session_id": session, "window_id": window, "panes_in_window": 1}
+        # The row is this function's own: a refresh that runs meanwhile replaces self.panes, and
+        # keeps the row (new_rows) until Rex's answer lists the pane.
+        row = {"pane_id": pane, "session_id": session, "window_id": window, "panes_in_window": 1}
+        self.new_rows[pane] = self.panes[pane] = row
         end = time.time() + SHELL_WAIT
         while time.time() < end:  # type once the shell runs: before that, its startup may eat the keys
             info = await self.call(TERMINAL + ".process", {"session_id": session, "block_id": pane}, session)
-            self.panes[pane]["foreground"] = info.get("foreground")
-            if shell_name(job_of(self.panes[pane])):
+            row["foreground"] = info.get("foreground")
+            if shell_name(job_of(row)):
                 break
             await asyncio.sleep(0.2)
         await asyncio.sleep(0.3)
+        self.panes.setdefault(pane, row)
         return pane, window
 
     async def new_terminal(self, label=None):
@@ -575,9 +695,10 @@ class Bridge:
 
     async def tab_labels(self, workspace=None):
         """{window id: label} of one session's tabs (None: every tab), as of
-        a fresh look; {} when Rex does not answer."""
+        a look no older than 2 s (the engine asks right after its poll's own
+        refresh); {} when Rex does not answer."""
         try:
-            await self.refresh()
+            await self.refresh(max_age=2.0)
         except (Error, KeyError, TypeError):
             return {}
         return {r["window_id"]: r.get("window") or "" for r in self.panes.values()
@@ -601,7 +722,7 @@ class Bridge:
         try:
             pane, _ = await self._new_tab()
             if not isinstance(command, str):
-                command = command_line(job_of(self.panes[pane]), command)
+                command = command_line(job_of(self.panes.get(pane) or self.new_rows.get(pane) or {}), command)
             await self._write(pane, command + "\r")
             await self.go(pane, zoom=False)
             return True
@@ -630,12 +751,15 @@ class Bridge:
         the queue follows at once instead of at the next poll. Clients that
         come and go are left out: every request of this bridge is one."""
         argv = [command(self.cfg), "--autostart=false"] + (["-S", server(self.cfg)] if server(self.cfg) else [])
-        proc = await asyncio.create_subprocess_exec(*argv, "events", "--all", "--json",
+        proc = await asyncio.create_subprocess_exec(*argv, "events", "--all", "--json", limit=1 << 20,
                                                     stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.DEVNULL)
         try:
             while True:
-                line = await proc.stdout.readline()
+                try:
+                    line = await proc.stdout.readline()
+                except ValueError:  # a line longer than the limit: not one this watch waits for
+                    continue
                 if not line:
                     raise Error("Rex closed the event stream")
                 if worth_a_look(line):
@@ -647,12 +771,20 @@ class Bridge:
 
 def worth_a_look(line):
     """Does this line of `rex events --all --json` say that panes or sessions
-    changed? Not the events about clients (each request connects one)."""
+    changed? Not the events about clients (each request connects one), and
+    of what a pane's block reports only its program's status (a program
+    started, ended, or waits): its open ports changed every few seconds and
+    made both the service and the focus screen poll each time (2026-12-11)."""
     try:
         event = json.loads(line)
     except ValueError:
         return False
+    if not isinstance(event, dict):
+        return False
     kind = event.get("type") or ""
     if kind == "session_event":
         kind = ((event.get("payload") or {}).get("event") or {}).get("type") or ""
+    if kind == "block_event":
+        text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+        return "program_status_changed" in text or "child_exited" in text
     return bool(kind) and not kind.startswith("client_")

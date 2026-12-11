@@ -3,6 +3,7 @@ their answers have the shapes that Rex 1.0.1 (API revision 31) gave on
 2026-12-11."""
 import asyncio
 import json
+import os
 import unittest
 from unittest import mock
 
@@ -34,22 +35,35 @@ PANES = [
     pane("block:b", S2, "docs", "window:2", 1, proc(20, "/usr/bin/login"), proc(21, "-zsh"), focused=True, n=2),
     pane("block:c", S2, "docs", "window:2", 1, proc(30, "/usr/bin/login"), proc(32, "claude"), n=2),
 ]
+# pid -> parent: login 10 > zsh 11 > claude 12 > its child 13; login 20 > zsh 21 > a suspended claude 22;
+# login 30 > zsh 31 > claude 32 (in front) and claude 33 (suspended); 78 runs elsewhere.
+TREE = {10: 1, 11: 10, 12: 11, 13: 12, 20: 1, 21: 20, 22: 21, 30: 1, 31: 30, 32: 31, 33: 31, 78: 1}
 
 
 class FakeRex:
     """Stands in for rex.lua_now: answers the bridge's three scripts and
     keeps the API calls."""
 
-    def __init__(self, screens=None):
+    def __init__(self, screens=None, panes=None):
         self.screens = screens or {}
+        self.panes = PANES if panes is None else panes
         self.calls = []
         self.fail = set()
+        self.refreshes = 0
 
     def __call__(self, code, args=None, cfg=None, timeout=None):
         if code is rex.PANES:
-            return {"panes": PANES, "apps": [{"client_id": "client:app", "pid": 500}]}
+            self.refreshes += 1
+            return {"panes": self.panes, "apps": [{"client_id": "client:app", "pid": 500}]}
         if code is rex.TAIL:
             return {"text": self.screens.get(args["block"], "")}
+        if code is rex.FOCUS:
+            return {"focused": next((p["pane_id"] for p in self.panes
+                                     if p["focused"] and p["session_id"] == args["session"]), None)}
+        if code is rex.GO:
+            self.calls.append(("go", args))
+            refused = "client.perform" in self.fail
+            return {"shown": not refused, "refused": "refused" if refused else None, "focused": True}
         self.calls.append((args["method"], args["params"]))
         if args["method"] in self.fail:
             return {"error": "refused"}
@@ -61,12 +75,17 @@ class FakeRex:
 
 
 class RexTest(unittest.TestCase):
-    def bridge(self, fake, front=500):
+    def bridge(self, fake, front=500, tree=None):
+        self.ps = mock.Mock(return_value=TREE if tree is None else tree)
         patches = [mock.patch.object(rex, "lua_now", fake), mock.patch.object(rex, "front_pid", return_value=front),
-                   mock.patch.object(rex.asyncio, "sleep", mock.AsyncMock())]
+                   mock.patch.object(rex, "parents", self.ps),
+                   mock.patch.object(rex.asyncio, "sleep", mock.AsyncMock()),
+                   mock.patch.object(rex.Bridge, "notify", mock.AsyncMock())]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        if os.path.exists(rex.Bridge.shown_file()):
+            os.remove(rex.Bridge.shown_file())  # what another test's jump wrote down
         b = rex.Bridge({})
         asyncio.run(b.refresh())
         return b
@@ -83,13 +102,54 @@ class RexTest(unittest.TestCase):
             {"type": "session_event", "payload": {"event": {"type": "layout_changed"}}})))
         self.assertFalse(rex.worth_a_look(b"not json"))
 
+        self.assertFalse(rex.worth_a_look(json.dumps({"type": "session_event", "payload": {"event": {
+            "type": "block_event", "payload": {"name": "ports_changed"}}}})))
+        self.assertTrue(rex.worth_a_look(json.dumps({"type": "session_event", "payload": {"event": {
+            "type": "block_event", "payload": {"name": "program_status_changed"}}}})))
+
     def test_a_sessions_pane(self):
         b = self.bridge(FakeRex())
         self.assertEqual(b.pane_of({"pid": 12}), "block:a")            # in the foreground
-        self.assertEqual(b.pane_of({"pid": 20}), "block:b")            # the pane's program
-        self.assertEqual(b.pane_of({"pid": 77}, {77: 31, 31: 30, 30: 1}), "block:c")  # a descendant of it
-        self.assertIsNone(b.pane_of({"pid": 78}, {78: 1}))
+        self.assertEqual(b.pane_of({"pid": 11}), "block:a")            # a wrapper between the shell and the foreground
+        self.assertEqual(b.pane_of({"pid": 13}), "block:a")            # below the foreground
+        self.assertEqual(b.pane_of({"pid": 22}), "block:b")            # suspended, and its shell is in front
+        self.assertIsNone(b.pane_of({"pid": 78}))
         self.assertIsNone(b.pane_of({}))
+
+    def test_a_suspended_session_never_gets_the_pane_of_the_one_in_front(self):
+        # Session 33 was suspended with Ctrl-Z, and session 32 runs in the same shell now: a
+        # wake-up for 33 would be typed into 32's prompt.
+        b = self.bridge(FakeRex())
+        self.assertEqual(b.pane_of({"pid": 32}), "block:c")
+        self.assertIsNone(b.pane_of({"pid": 33}))
+
+    def test_a_key_runs_no_process(self):
+        # The focus screen asks for every row's pane at every key (1.3 s a key with one ps each).
+        b = self.bridge(FakeRex())
+        self.ps.reset_mock()
+        with mock.patch.object(rex.subprocess, "run", side_effect=AssertionError("a process")):
+            for pid in list(range(1, 200)):
+                b.pane_of({"pid": pid})
+        self.ps.assert_not_called()
+
+    def test_the_process_tree_is_read_when_a_process_is_new(self):
+        fake = FakeRex()
+        b = self.bridge(fake)
+        self.assertEqual(self.ps.call_count, 1)
+        asyncio.run(b.refresh(max_age=0))
+        self.assertEqual(self.ps.call_count, 1)   # nothing new: the tree stands
+        b.pane_of({"pid": 4242})                  # a session the tree does not hold
+        asyncio.run(b.refresh(max_age=0))
+        self.assertEqual(self.ps.call_count, 2)
+
+    def test_a_refresh_just_done_stands(self):
+        fake = FakeRex()
+        b = self.bridge(fake)
+        asyncio.run(b.refresh())
+        asyncio.run(b.tab_labels())
+        self.assertEqual(fake.refreshes, 1)
+        asyncio.run(b.refresh(max_age=0))
+        self.assertEqual(fake.refreshes, 2)
 
     def test_pane_info_and_free_terminals(self):
         b = self.bridge(FakeRex())
@@ -122,32 +182,54 @@ class RexTest(unittest.TestCase):
         fake = FakeRex()
         b = self.bridge(fake)
         self.assertTrue(asyncio.run(b.go("block:c")))
-        self.assertEqual([c[0] for c in fake.calls], ["client.perform", "session.focus_block", "session.zoom_block"])
-        self.assertEqual(fake.calls[0][1]["args"], {"session_id": S2, "window_id": "window:2"})
+        self.assertEqual(fake.calls, [("go", {"apps": ["client:app"], "session": S2, "window": "window:2",
+                                              "block": "block:c", "zoom": True})])
         self.assertEqual(b.shown, S2)
         fake.calls.clear()
         self.assertTrue(asyncio.run(b.go("block:a")))  # alone in its tab: no zoom
-        self.assertEqual([c[0] for c in fake.calls], ["client.perform", "session.focus_block"])
+        self.assertFalse(fake.calls[0][1]["zoom"])
 
     def test_go_without_remote_control(self):
+        # The pane has the focus in its session, so go succeeded: a False made `claude-focus
+        # show` open one more focus screen at every key.
         fake = FakeRex()
         fake.fail.add("client.perform")  # the app refuses actions
         b = self.bridge(fake)
-        self.assertFalse(asyncio.run(b.go("block:c")))
+        self.assertTrue(asyncio.run(b.go("block:c")))
         self.assertIsNone(b.shown)
+        self.assertEqual(rex.Bridge.notify.await_count, 1)
+        asyncio.run(b.go("block:c"))
+        self.assertEqual(rex.Bridge.notify.await_count, 1)  # said once
+
+    def test_the_service_learns_where_the_user_is(self):
+        focus_screen, service = self.bridge(FakeRex()), rex.Bridge({})
+        asyncio.run(service.refresh())
+        self.assertIsNone(service.user_pane())
+        asyncio.run(focus_screen.go("block:c", zoom=False))  # written down for the other process
+        asyncio.run(service.refresh(max_age=0))
+        self.assertEqual(service.user_pane(), "block:b")
 
     def test_the_users_pane(self):
         b = self.bridge(FakeRex())
         self.assertIsNone(b.user_pane())  # which session the app shows is not known yet
         asyncio.run(b.go("block:c", zoom=False))
-        asyncio.run(b.refresh())
+        asyncio.run(b.refresh(max_age=0))
         self.assertEqual(b.user_pane(), "block:b")  # the focused pane of the session it went to (as of PANES)
         self.assertTrue(asyncio.run(b.has_focus("block:b")))
         self.assertFalse(asyncio.run(b.has_focus("block:a")))  # focused, but in a session the app does not show
         other = self.bridge(FakeRex(), front=7)  # another app is in front
         other.shown = S1
-        asyncio.run(other.refresh())
+        asyncio.run(other.refresh(max_age=0))
         self.assertIsNone(other.user_pane())
+
+    def test_a_refresh_keeps_a_tab_that_was_just_made(self):
+        fake = FakeRex()
+        b = self.bridge(fake)
+        b.shown = S2
+        pane = asyncio.run(b.new_terminal())
+        asyncio.run(b.refresh(max_age=0))  # Rex's answer does not list the tab yet
+        self.assertIn(pane, b.panes)
+        self.assertTrue(asyncio.run(b.send_text(pane, "x")))
 
     def test_a_new_tab(self):
         fake = FakeRex()

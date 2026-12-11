@@ -663,7 +663,9 @@ def uninstall(purge=False):
     rex_config = REX_CONFIG
     if os.path.exists(rex_config):
         text, changed = remove_rule(open(rex_config, encoding="utf-8").read(), REX_KEYS_START, REX_KEYS_END)
-        if changed:
+        if changed and os.path.islink(rex_config):  # setup did not write through the link either
+            print(f"  ! {rex_config} is a link: remove the claude-focus keys where it comes from")
+        elif changed:
             _replace(rex_config, text)
             try:
                 rex.run_now(["config", "reload"])
