@@ -72,6 +72,7 @@ SETTINGS = [
     ("ask_nudge", bool, "remind a session to ask with AskUserQuestion when its text leaves you a decision"),
     ("return_after_answer", bool, "back here after you answer a session's question"),
     ("zoom", bool, "Enter maximizes the session's pane"),
+    ("only_reachable", bool, "show only the sessions Enter can go to (a): not those in another terminal"),
     ("auto_profiles", bool, "iTerm2: free terminals turn green, and back, by themselves"),
     ("hotkeys", bool, "iTerm2: global keys ⌃⌥N and ⌃⌥F (when this screen opens again)"),
     ("cmd_tab_home", bool, "iTerm2: ⌘Tab to iTerm2 opens this screen; a click on a window opens that window"),
@@ -249,6 +250,7 @@ class App:
         self.live = []            # the live sessions only (sessions.list_sessions)
         self.awake_why = {}       # session id -> (status stamp, Unix s, why it stays awake) from its transcript
         self.view = None
+        self.elsewhere = 0        # sessions that "only_reachable" leaves out of the view
         self.scoring = set()      # state keys being scored now
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
         self.probing = False      # scorer.probe runs (no session to score after an outage)
@@ -370,7 +372,9 @@ class App:
             await self.wake_failures(store.load_state())
             if self.bridge.restores:
                 await self._snapshot_tick(state)
-        self.view = q.classify(self.sessions, state, dt.datetime.now(), self.cfg)
+        shown = [s for s in self.sessions if self.reachable(s)] if self.cfg.get("only_reachable") else self.sessions
+        self.elsewhere = len(self.sessions) - len(shown)
+        self.view = q.classify(shown, state, dt.datetime.now(), self.cfg)
         self.view["terminals"] = self.terminals
         if self.engine:
             await self._sleep_tick(state)
@@ -568,6 +572,13 @@ class App:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(dict(status, at=int(time.time())), f)
             system.replace(tmp, STATUS_FILE)
+
+    def reachable(self, s):
+        """Can Enter go to this session? It has a pane in this terminal, it is
+        asleep (Enter resumes it), or Claude Desktop hosts it. Not a session
+        in another terminal, in tmux or on another machine, which a row could
+        only show (config "only_reachable" leaves those out)."""
+        return bool(s.get("asleep") or self.pane_of(s) or desktop.session_id(s))
 
     def host_of(self, s):
         """(where a session runs, Claude Desktop's id of it or None), for a
@@ -2316,6 +2327,9 @@ class App:
                     self.flash("Nothing to restore: no session of the last iTerm2 run is closed.")
             elif key == "U":
                 await self.run_update()
+            elif key == "a":
+                self.save_setting("only_reachable", not self.cfg.get("only_reachable"))
+                await self.poll()
             elif key == "q":
                 raise SystemExit
         elif self.mode == "find":
@@ -2622,6 +2636,8 @@ class App:
         P = self.pal
         counts = [(sec, len(v.get(sec, []))) for sec, _ in SECTIONS]
         extra = []
+        if self.elsewhere:
+            extra.append(f"{self.elsewhere} elsewhere (a)")
         if self.scoring_now():
             extra.append(f"scoring {len(self.scoring_now())}")
         if not self.engine:
