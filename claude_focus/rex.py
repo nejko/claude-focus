@@ -274,6 +274,7 @@ class Bridge:
         self.version = None
         self.panes = {}         # pane id -> row of PANES
         self.by_pid = {}        # pid of a pane's program or foreground process -> pane id
+        self.tree = {}          # pid -> parent pid of every process, as of the last refresh
         self.apps = []          # the Rex apps connected to the server: {"client_id", "pid"}
         self.failures = 0
         self.front = (0, None)  # (Unix s, is a Rex app the front app)
@@ -309,7 +310,7 @@ class Bridge:
         row, the server has stopped: SystemExit, and launchd starts the
         service again, which waits for a terminal."""
         try:
-            found = await self._do(lua_now, PANES, None, self.cfg)
+            found, tree = await asyncio.gather(self._do(lua_now, PANES, None, self.cfg), self._do(parents))
             rows = found["panes"] or []
         except (Error, KeyError, TypeError):
             self.failures += 1
@@ -323,7 +324,7 @@ class Bridge:
             for p in (r.get("child"), r.get("foreground")):
                 if p and p.get("pid"):
                     by_pid[p["pid"]] = r["pane_id"]
-        self.panes, self.by_pid, self.apps = panes, by_pid, found.get("apps") or []
+        self.panes, self.by_pid, self.apps, self.tree = panes, by_pid, found.get("apps") or [], tree
         await self._front()  # after the apps are known: the front app is one of them, or not
 
     def pane_of(self, s, tree=None):
@@ -335,7 +336,9 @@ class Bridge:
             return self.by_pid[pid]
         if not pid:
             return None
-        tree = parents() if tree is None else tree
+        # The tree of the last refresh: the focus screen asks for every row at every key, and one
+        # `ps` each took the keys more than a second with 27 sessions outside Rex (2026-12-11).
+        tree = self.tree if tree is None else tree
         for _ in range(64):  # a process tree is never this deep; a cycle never ends
             pid, before = tree.get(pid, 1), pid
             if pid in self.by_pid:
