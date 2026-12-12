@@ -35,7 +35,7 @@ class RulesTest(unittest.TestCase):
         s = sess("a", "/w/home")
         state = {"sessions": {"a": {"realm": "work"}}}
         self.assertEqual(realm.of(state, s), ("work", "model"))
-        state["realms"] = {"folders": {"/w/home": "personal"}}
+        state["realms"] = {"folders": {realm.folder("/w/home"): "personal"}}  # \w\home on Windows
         self.assertEqual(realm.of(state, s), ("personal", "you"))
         state["realms"]["sessions"] = {"a": "work"}
         self.assertEqual(realm.of(state, s), ("work", "you"))
@@ -145,7 +145,7 @@ class KeysTest(unittest.TestCase):
         item = {"s": sess("a", "/w/home")}
         self.app.set_realm(item)
         st = store.load_state()
-        self.assertEqual(st["realms"], {"sessions": {"a": "personal"}, "folders": {"/w/home": "personal"}})
+        self.assertEqual(st["realms"], {"sessions": {"a": "personal"}, "folders": {realm.folder("/w/home"): "personal"}})
         self.assertEqual((item["realm"], item["realm_by"]), ("personal", "you"))
         self.assertIn("also for the sessions in", self.app.msg)
         self.app.set_realm(item)
