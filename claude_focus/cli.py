@@ -145,11 +145,13 @@ def cmd_show():
 
 
 def _herdr_keeps_layout(command):
-    """True (and says so) when the sessions run in herdr: its server keeps
-    every pane and resumes the Claude sessions in them after a restart."""
-    if terminal.detect() != terminal.HERDR:
+    """True (and says so) when the sessions run in herdr or Rex: its server
+    keeps every pane and resumes the Claude sessions in them after a restart."""
+    kind = terminal.detect()
+    if kind not in (terminal.HERDR, terminal.REX):
         return False
-    print(f"claude-focus {command}: your sessions run in herdr, which keeps its layout and resumes "
+    name = "Rex" if kind == terminal.REX else "herdr"
+    print(f"claude-focus {command}: your sessions run in {name}, which keeps its layout and resumes "
           "the Claude sessions in it after a restart. Nothing to do here.")
     return True
 

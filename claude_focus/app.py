@@ -72,6 +72,7 @@ SETTINGS = [
     ("ask_nudge", bool, "remind a session to ask with AskUserQuestion when its text leaves you a decision"),
     ("return_after_answer", bool, "back here after you answer a session's question"),
     ("zoom", bool, "Enter maximizes the session's pane"),
+    ("only_reachable", bool, "show only the sessions Enter can go to (a): not those in another terminal"),
     ("auto_profiles", bool, "iTerm2: free terminals turn green, and back, by themselves"),
     ("hotkeys", bool, "iTerm2: global keys ⌃⌥N and ⌃⌥F (when this screen opens again)"),
     ("cmd_tab_home", bool, "iTerm2: ⌘Tab to iTerm2 opens this screen; a click on a window opens that window"),
@@ -249,6 +250,7 @@ class App:
         self.live = []            # the live sessions only (sessions.list_sessions)
         self.awake_why = {}       # session id -> (status stamp, Unix s, why it stays awake) from its transcript
         self.view = None
+        self.elsewhere = 0        # sessions that "only_reachable" leaves out of the view
         self.scoring = set()      # state keys being scored now
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
         self.probing = False      # scorer.probe runs (no session to score after an outage)
@@ -569,6 +571,36 @@ class App:
                 json.dump(dict(status, at=int(time.time())), f)
             system.replace(tmp, STATUS_FILE)
 
+    def reachable(self, s):
+        """Can Enter go to this session? It has a pane in this terminal, it is
+        asleep (Enter resumes it), Claude Desktop hosts it, or it is a
+        background session (Enter attaches it). Not a session in another
+        terminal, in tmux or on another machine, which a row could only show
+        (config "only_reachable" leaves those out of the list)."""
+        return bool(s.get("asleep") or self.pane_of(s) or desktop.session_id(s) or s.get("jobId") or s.get("id"))
+
+    def _filters(self):
+        """Is "only_reachable" in force? Never with the bridge that has no
+        panes at all (Claude Desktop alone; `done` and `snooze` use it)."""
+        return bool(self.cfg.get("only_reachable")) and getattr(self.bridge, "name", None) != terminal.DESKTOP
+
+    def _only_reachable(self, v):
+        """The view without the rows Enter cannot go to (config
+        "only_reachable"), and how many those are. Only NEED YOU, WORKING and
+        FREE lose rows: a to-do or a wait of a session without a pane stays
+        (a wake-up that could not be typed is such a to-do), and so does the
+        row that go|done|snooze named. The engine's view, queue.json and the
+        waits keep every session; this is what the list shows and where
+        `go` goes. Not with the bridge that has no panes at all."""
+        if not self._filters():
+            return v, 0
+        out, gone = dict(v), 0
+        for sec in ("need", "working", "free"):
+            keep = [i for i in v.get(sec) or [] if self.reachable(i["s"]) or i["s"].get("key") == self.sel]
+            gone += len(v.get(sec) or []) - len(keep)
+            out[sec] = keep
+        return out, gone
+
     def host_of(self, s):
         """(where a session runs, Claude Desktop's id of it or None), for a
         view outside this program (snapshot.py)."""
@@ -647,6 +679,8 @@ class App:
                 continue
             if s.get("asleep") or s.get("dormant"):
                 continue  # no screen to read; its score stays until it wakes or runs
+            if self._filters() and not self.reachable(s):
+                continue  # not in the list (only_reachable): a score would cost and show nowhere
             if self._user_in(s):
                 continue  # the user is in this session now; score it when they leave
             if time.time() - self.score_failed.get(key, 0) < SCORE_RETRY_S:
@@ -1712,7 +1746,7 @@ class App:
     def shown(self):
         """The view as the list shows it: with a find (/), only the rows whose
         name, folder or text has what the user typed, ignoring case."""
-        v, query = self.view or {}, self.finding()
+        (v, self.elsewhere), query = self._only_reachable(self.view or {}), self.finding()
         if not query:
             return v
         return dict(v, **{sec: [i for i in v.get(sec) or []
@@ -1745,7 +1779,9 @@ class App:
         FREE in this process, so go goes there (2026-12-01: go to a test
         session that needed nothing ended with "no session")."""
         hidden = (self.view or {}).get("hidden") or []
-        rows = [i["s"] for sec, i in self.rows() if sec != "terminals"] + [i["s"] for i in hidden]
+        # Every session, also one that "only_reachable" leaves out of the list: named, it is found.
+        rows = [i["s"] for sec, _ in SECTIONS if sec != "terminals" for i in (self.view or {}).get(sec) or []] + \
+               [i["s"] for i in hidden]
         hits = [s for s in rows if s["sessionId"] == ref] or \
                [s for s in rows if len(ref) >= 6 and s["sessionId"].startswith(ref)] or \
                [s for s in rows if s.get("name") == ref]
@@ -2316,6 +2352,8 @@ class App:
                     self.flash("Nothing to restore: no session of the last iTerm2 run is closed.")
             elif key == "U":
                 await self.run_update()
+            elif key == "a":
+                self.save_setting("only_reachable", not self.cfg.get("only_reachable"))
             elif key == "q":
                 raise SystemExit
         elif self.mode == "find":
@@ -2622,6 +2660,8 @@ class App:
         P = self.pal
         counts = [(sec, len(v.get(sec, []))) for sec, _ in SECTIONS]
         extra = []
+        if self.elsewhere:
+            extra.append(f"{self.elsewhere} elsewhere (a)")
         if self.scoring_now():
             extra.append(f"scoring {len(self.scoring_now())}")
         if not self.engine:

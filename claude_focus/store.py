@@ -32,7 +32,11 @@ DEFAULT_CONFIG = {
     "poll_seconds": 3,
     "aging_points_per_hour": 0.15,
     "aging_max": 10,
-    "terminal": "auto",                 # "auto", "herdr" or "iterm": where the sessions run (terminal.detect)
+    "terminal": "auto",                 # "auto", "herdr", "rex" or "iterm": where the sessions run (terminal.detect)
+    "rex_command": "",                  # Rex's command line; "" = `rex` on PATH, else the one inside the Rex app
+    "rex_server": "",                   # the Rex server (`rex -S`); "" = $REX_SERVER, else the local server
+    "rex_key_go": "ctrl+alt+n",         # the Rex keys that setup adds to init.lua: go to the top of the queue,
+    "rex_key_focus_window": "ctrl+alt+f",  # and show the focus screen
     "herdr_socket": "",                 # herdr's API socket; "" = $HERDR_SOCKET_PATH, else ~/.config/herdr/herdr.sock
     "herdr_sidebar": True,              # put each session's place in the queue into herdr's pane metadata
     "herdr_key_go": "prefix+a",         # the herdr keys that setup adds: go to the top of the queue,
@@ -43,6 +47,9 @@ DEFAULT_CONFIG = {
     "cmd_tab_home": False,              # iTerm2: ⌘Tab to iTerm2 opens the focus screen (App._home_on_return)
     "theme": "default",                 # the focus screen's look (look.THEMES, themes.py); keys t and T switch
     "zoom": True,
+    "only_reachable": False,            # list only the sessions Enter can go to: a pane of this terminal, Claude
+                                        # Desktop, asleep or in the background (a toggles it; setup turns it on
+                                        # for Rex). The others keep their to-dos and waits, and are not scored.
     "return_after_answer": True,        # after Enter on a question: come back when it is answered
     "free_profile": "Available",        # the iTerm2 profile (the green one) of a free terminal
     "session_profile": "Default",       # the profile a free terminal gets when a Claude session starts in it

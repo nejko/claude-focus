@@ -185,7 +185,7 @@ class FrontTest(unittest.TestCase):
         procs = {100: (3900, "claude.exe", []), 3900: (8812, "herdr.exe", []), 8812: (1, "herdr.exe", []),
                  200: (1, "claude.exe", [])}
         with mock.patch.object(system, "WINDOWS", True), mock.patch.object(system, "processes", return_value=procs):
-            self.assertEqual(terminal.where_sessions_run([100, 200]), {terminal.HERDR: 1, terminal.ITERM: 0})
+            self.assertEqual(terminal.where_sessions_run([100, 200]), {terminal.HERDR: 1, terminal.ITERM: 0, terminal.REX: 0})
 
 
 class BusyShellTest(unittest.TestCase):
