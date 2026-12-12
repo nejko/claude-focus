@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from urllib.parse import unquote
 
@@ -39,7 +40,10 @@ TIMEOUT = 10              # seconds for one request
 GONE_AFTER = 10           # failed refreshes in a row before the bridge gives up (the server stopped)
 FRONT_SECONDS = 1.0       # how long the answer "is the Rex app the front app" is kept
 THEME_SECONDS = 30
-TREE_SECONDS = 30         # how long the process tree is kept when no process is new
+SHOWN_SECONDS = 600       # how long "the app shows this session" is believed after a jump or a key
+NEW_ROW_SECONDS = 10      # how long a tab that was just made is kept while Rex does not list it
+KEY_ENV = "CLAUDE_FOCUS_REX_KEY"  # set by the Rex keys (keys_block): the user pressed a key in $REX_BLOCK
+TREE_SECONDS = 30        # how long the process tree is kept when no process is new
 FOCUS_RECHECK = 2.0      # seconds between two looks at the focus: Rex sends no event for it
 SHELL_WAIT = 5.0          # seconds a new tab may take to start its shell
 TAIL_BYTES = 32000        # how much of a pane's screen (with its colors) is read, from the end
@@ -246,7 +250,7 @@ def keys_block(command, go, show, start, end):
     and which pane (so which session) the user was in."""
     def action(name, title, key, arg):
         return (f"rex.action({{ name = {lua_string(name)}, title = {lua_string(title)}, run = function()\n"
-                f"  return rex.exec({{ \"/usr/bin/env\", \"REX_BLOCK=\" .. (rex.block_id or \"\"), "
+                f"  return rex.exec({{ \"/usr/bin/env\", \"{KEY_ENV}=1\", \"REX_BLOCK=\" .. (rex.block_id or \"\"), "
                 f"{lua_string(command)}, {lua_string(arg)} }})\nend }})\n"
                 f"rex.bind({lua_string(key)}, {lua_string(name)})\n")
     return (f"{start}\n" + action("claude_focus_go", "claude-focus: Go to the Session That Needs You", go, "go")
@@ -312,6 +316,7 @@ class Bridge:
         self.dark = (0, "dark")
         self.shown = None       # the session the app shows, as far as claude-focus knows (see the module's text)
         self.shown_at = 0       # the time of the file that self.shown was read from (shown_file)
+        self.shown_time = 0     # when the app was last known to show self.shown
         self.refreshed = 0      # when the last refresh ended
         self.refreshing = None  # the refresh that runs now: a second caller waits for it
         self.new_rows = {}      # pane id -> row of the tabs that _new_tab made and a refresh has not listed yet
@@ -334,7 +339,12 @@ class Bridge:
             raise Error("no Rex server answers") from None
         own = self.panes.get(self.own_pane())
         if own:
-            self._remember(own["session_id"])
+            self.shown, self.shown_time = own["session_id"], time.time()
+            # Written down for the service only where the user is surely there: the focus screen
+            # (a terminal) or a Rex key. `claude-focus list` that a Claude session runs has the
+            # pane's REX_BLOCK too, in a session the app may not show.
+            if os.environ.get(KEY_ENV) or sys.stdout.isatty():
+                self._remember(own["session_id"])
 
     def own_pane(self):
         """The Rex pane this process runs in ("" outside Rex)."""
@@ -350,7 +360,7 @@ class Bridge:
         return os.path.join(store.DIR, "rex_shown.json")
 
     def _remember(self, session):
-        self.shown = session
+        self.shown, self.shown_time = session, time.time()
         try:
             os.makedirs(store.DIR, exist_ok=True)
             tmp = self.shown_file() + f".{os.getpid()}.tmp"
@@ -362,14 +372,19 @@ class Bridge:
             pass
 
     def _recall(self):
-        """Take the shown session that another process wrote down since."""
+        """Take the shown session that another process wrote down since, and
+        forget one that is older than SHOWN_SECONDS: the user changes the
+        session in Rex by hand, and Rex does not say so."""
         try:
             at = os.path.getmtime(self.shown_file())
             if at > self.shown_at:
                 with open(self.shown_file(), encoding="utf-8") as f:
-                    self.shown, self.shown_at = json.load(f).get("session"), at
-        except (OSError, ValueError, AttributeError):
+                    rec = json.load(f)
+                self.shown, self.shown_at, self.shown_time = rec.get("session"), at, float(rec.get("at") or 0)
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
+        if self.shown and time.time() - self.shown_time > SHOWN_SECONDS:
+            self.shown = None
 
     async def refresh(self, max_age=0.3):
         """Learn every pane and its processes; a refresh that ended less than
@@ -381,11 +396,11 @@ class Bridge:
             return await asyncio.shield(self.refreshing)
         if time.time() - self.refreshed < max_age:
             return
-        self.refreshing = asyncio.ensure_future(self._refresh())
-        try:
-            await asyncio.shield(self.refreshing)
-        finally:
-            self.refreshing = None
+        task = self.refreshing = asyncio.ensure_future(self._refresh())
+        # Cleared when the refresh ends, not when this caller does: cancelled, it would let a
+        # second refresh start beside the first.
+        task.add_done_callback(lambda t: setattr(self, "refreshing", None) if self.refreshing is t else None)
+        await asyncio.shield(task)
 
     async def _refresh(self):
         try:
@@ -398,8 +413,9 @@ class Bridge:
             raise
         self.failures = 0
         panes = {r["pane_id"]: r for r in rows}
-        for pane in [p for p in self.new_rows if p in panes]:
-            del self.new_rows[pane]
+        for pane in [p for p, r in self.new_rows.items()
+                     if p in panes or time.time() - r.get("made_at", 0) > NEW_ROW_SECONDS]:
+            del self.new_rows[pane]  # listed now, or closed before Rex ever listed it
         panes.update(self.new_rows)  # a tab made a moment ago, which this answer was too early for
         # `ps` costs as much as the request to Rex, so only when a process is new (or seldom).
         pids = [(r.get(k) or {}).get("pid") for r in panes.values() for k in ("child", "foreground")]
@@ -455,7 +471,9 @@ class Bridge:
             if pane:
                 row = self.panes.get(pane) or {}
                 front = (row.get("foreground") or {}).get("pid")
-                return pane if pid == front or shell_name(job_of(row)) else None
+                # Not "or a shell is in front": a wrapper script that a shell runs is in front as
+                # bash, with another Claude session below it.
+                return pane if pid == front else None
             if pid <= 1 or pid == before:
                 return None
         return None
@@ -600,15 +618,34 @@ class Bridge:
             return False
         if got.get("shown"):
             self._remember(session)
-        elif self.apps and not self.told_remote:
+        elif self.apps and not self._told_remote():
             # The pane has the focus in its session, but the app still shows another one.
-            self.told_remote = True
             store.log(f"Rex: the app did not show the session of {pane}: {got.get('refused')}")
             await self.notify("Rex did not switch to the session. Turn on Remote Control in Rex's Settings, "
                               "under General.")
         if await self._front(fresh=True) is False:
             await self._do(self._activate)
         return True
+
+    def _told_remote(self):
+        """Was the user told today that Remote Control is off? Says no once
+        a day, across processes: each Rex key is a new one."""
+        if self.told_remote:
+            return True
+        self.told_remote = True
+        mark = os.path.join(store.DIR, "rex_remote_told")
+        try:
+            if time.time() - os.path.getmtime(mark) < 86400:
+                return True
+        except OSError:
+            pass
+        try:
+            os.makedirs(store.DIR, exist_ok=True)
+            with open(mark, "w", encoding="utf-8"):
+                pass
+        except OSError:
+            pass
+        return False
 
     def _activate(self):
         """Bring the Rex app in front of the other apps (macOS)."""
@@ -661,7 +698,8 @@ class Bridge:
         pane, window = made["block_ids"][0], made.get("window_id")
         # The row is this function's own: a refresh that runs meanwhile replaces self.panes, and
         # keeps the row (new_rows) until Rex's answer lists the pane.
-        row = {"pane_id": pane, "session_id": session, "window_id": window, "panes_in_window": 1}
+        row = {"pane_id": pane, "session_id": session, "window_id": window, "panes_in_window": 1,
+               "made_at": time.time()}
         self.new_rows[pane] = self.panes[pane] = row
         end = time.time() + SHELL_WAIT
         while time.time() < end:  # type once the shell runs: before that, its startup may eat the keys

@@ -123,6 +123,44 @@ class RexTest(unittest.TestCase):
         self.assertEqual(b.pane_of({"pid": 32}), "block:c")
         self.assertIsNone(b.pane_of({"pid": 33}))
 
+    def test_nor_when_a_wrapper_script_is_in_front(self):
+        # login 40 > zsh 41 > claude 42 (suspended); zsh 41 > a bash wrapper 43 (in front) > claude 44.
+        # The pane's foreground is a shell by name, and still not the suspended session's shell.
+        panes = [pane("block:w", S1, "api", "window:1", 1, proc(40, "/usr/bin/login"), proc(43, "/bin/bash"),
+                      focused=True)]
+        b = self.bridge(FakeRex(panes=panes), tree={40: 1, 41: 40, 42: 41, 43: 41, 44: 43})
+        self.assertEqual(b.pane_of({"pid": 44}), "block:w")
+        self.assertIsNone(b.pane_of({"pid": 42}))
+
+    def test_where_the_user_is_expires(self):
+        b = self.bridge(FakeRex())
+        asyncio.run(b.go("block:c", zoom=False))
+        asyncio.run(b.refresh(max_age=0))
+        self.assertEqual(b.user_pane(), "block:b")
+        with mock.patch.object(rex.time, "time", return_value=rex.time.time() + rex.SHOWN_SECONDS + 5):
+            asyncio.run(b.refresh(max_age=0))
+            self.assertIsNone(b.user_pane())  # the user may have changed the session in Rex since
+
+    def test_a_command_in_a_pane_does_not_say_where_the_user_is(self):
+        # `claude-focus list` that a Claude session runs has REX_BLOCK too.
+        b = self.bridge(FakeRex())
+        with mock.patch.dict(os.environ, {"REX_BLOCK": "block:c"}), \
+                mock.patch.object(rex.sys.stdout, "isatty", return_value=False):
+            os.environ.pop(rex.KEY_ENV, None)
+            asyncio.run(b.start())
+            self.assertFalse(os.path.exists(b.shown_file()))
+            with mock.patch.dict(os.environ, {rex.KEY_ENV: "1"}):  # a Rex key
+                asyncio.run(b.start())
+            self.assertTrue(os.path.exists(b.shown_file()))
+
+    def test_a_tab_that_closed_before_rex_listed_it_is_forgotten(self):
+        b = self.bridge(FakeRex())
+        b.shown, b.shown_time = S2, rex.time.time()
+        pane = asyncio.run(b.new_terminal())
+        b.new_rows[pane]["made_at"] -= rex.NEW_ROW_SECONDS + 1
+        asyncio.run(b.refresh(max_age=0))
+        self.assertNotIn(pane, b.panes)
+
     def test_a_key_runs_no_process(self):
         # The focus screen asks for every row's pane at every key (1.3 s a key with one ps each).
         b = self.bridge(FakeRex())
@@ -145,6 +183,7 @@ class RexTest(unittest.TestCase):
     def test_a_refresh_just_done_stands(self):
         fake = FakeRex()
         b = self.bridge(fake)
+        b.refreshed = rex.time.time()  # just now, whatever the machine's load
         asyncio.run(b.refresh())
         asyncio.run(b.tab_labels())
         self.assertEqual(fake.refreshes, 1)

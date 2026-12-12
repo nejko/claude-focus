@@ -47,8 +47,9 @@ DEFAULT_CONFIG = {
     "cmd_tab_home": False,              # iTerm2: ⌘Tab to iTerm2 opens the focus screen (App._home_on_return)
     "theme": "default",                 # the focus screen's look (look.THEMES, themes.py); keys t and T switch
     "zoom": True,
-    "only_reachable": True,             # show only the sessions Enter can go to: a pane of this terminal, Claude
-                                        # Desktop, or asleep (a toggles it; the others are neither shown nor scored)
+    "only_reachable": False,            # list only the sessions Enter can go to: a pane of this terminal, Claude
+                                        # Desktop, asleep or in the background (a toggles it; setup turns it on
+                                        # for Rex). The others keep their to-dos and waits, and are not scored.
     "return_after_answer": True,        # after Enter on a question: come back when it is answered
     "free_profile": "Available",        # the iTerm2 profile (the green one) of a free terminal
     "session_profile": "Default",       # the profile a free terminal gets when a Claude session starts in it

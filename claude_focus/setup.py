@@ -590,6 +590,12 @@ class Setup:
             from .restore import focus_pane
             info = {"focus_running": bool(focus_pane())}
             self.done("free terminals: every Rex pane at a bare shell prompt")
+            if "only_reachable" not in store._read(store.CONFIG, {}):
+                # Rex users often still have sessions in the terminal they came from: rows that Enter cannot open.
+                self.change("list only the sessions Enter can go to (only_reachable in config.json; a shows all)")
+                if not self.dry_run:
+                    store.ensure()
+                    store._write(store.CONFIG, dict(store._read(store.CONFIG, {}), only_reachable=True))
             if api:
                 self.rex_keys()
         elif kind == terminal.HERDR:

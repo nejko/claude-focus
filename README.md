@@ -315,6 +315,7 @@ screen has the keys, its title bar is green (in a theme, the theme's color).
 | z | Sleep: end the selected session now and keep its place (see "Sleeping sessions"); on an asleep session: resume it in its pane |
 | Z | Keep the selected session awake (again: it may fall asleep) |
 | r | Score the selected session again |
+| a | List only the sessions Enter can go to, or all again (`only_reachable`). Left out: a session with no pane in this terminal (another terminal, tmux, another machine) that is not asleep, not in the background and not in Claude Desktop. The top line says how many. Its to-dos and waits stay in the list; it is not scored while it is left out. Setup turns this on for Rex |
 | R | iTerm2: restore the windows of the last iTerm2 run (shown only when some are closed) |
 | t, T | Show the next theme, or the one before; Enter keeps it, Esc goes back (see "Themes") |
 | U | When the screen says a new version is out: install it (see "Upgrade") |
