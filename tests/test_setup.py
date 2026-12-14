@@ -109,7 +109,8 @@ class SetupStepsTest(unittest.TestCase):
         paths = {"SETTINGS": os.path.join(d, "claude", "settings.json"),
                  "CLAUDE_MD": os.path.join(d, "claude", "CLAUDE.md"),
                  "PROFILE_FILE": os.path.join(d, "DynamicProfiles", "claude-focus.json"),
-                 "HERDR_CONFIG": os.path.join(d, "herdr", "config.toml")}
+                 "HERDR_CONFIG": os.path.join(d, "herdr", "config.toml"),
+                 "REX_CONFIG": os.path.join(d, "rex", "init.lua")}
         for name, value in paths.items():
             p = mock.patch.object(su, name, value)
             p.start()
@@ -211,6 +212,49 @@ class SetupStepsTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             su.uninstall()
         self.assertEqual(open(su.HERDR_CONFIG).read(), mine)
+
+    def rex_keys(self):
+        out = io.StringIO()
+        with mock.patch.object(su.rex, "run_now") as run, contextlib.redirect_stdout(out):
+            su.Setup(yes=True).rex_keys()
+        return out.getvalue(), [c.args[0] for c in run.call_args_list]
+
+    def test_rex_keys_then_again_then_uninstall(self):
+        os.makedirs(os.path.dirname(su.REX_CONFIG))
+        mine = '-- my Rex config\nrex.bind("cmd+d", "pane.split")\n'
+        with open(su.REX_CONFIG, "w") as f:
+            f.write(mine)
+        out, calls = self.rex_keys()
+        self.assertEqual(calls, [["config", "reload"]])
+        text = open(su.REX_CONFIG).read()
+        self.assertTrue(text.startswith(mine))
+        self.assertIn('rex.bind("ctrl+alt+n", "claude_focus_go")', text)
+        self.assertIn('rex.bind("ctrl+alt+f", "claude_focus_show")', text)
+        self.assertIn('"REX_BLOCK=" .. (rex.block_id or ""), "/bin/claude-focus", "go" })', text)
+        out, calls = self.rex_keys()
+        self.assertEqual((open(su.REX_CONFIG).read(), calls), (text, []))
+        self.assertIn("✓ Rex keys", out)
+        with mock.patch.object(cli, "cmd_uninstall_daemon"), mock.patch.object(su.herdr, "call"), \
+                mock.patch.object(su.rex, "run_now"), contextlib.redirect_stdout(io.StringIO()):
+            su.uninstall()
+        self.assertEqual(open(su.REX_CONFIG).read(), mine)
+
+    def test_rex_keys_never_take_a_bound_key(self):
+        os.makedirs(os.path.dirname(su.REX_CONFIG))
+        mine = 'rex.bind("ctrl+alt+n", "session.new")\n'
+        with open(su.REX_CONFIG, "w") as f:
+            f.write(mine)
+        out, calls = self.rex_keys()
+        self.assertIn("ctrl+alt+n already bound", out)
+        self.assertEqual((open(su.REX_CONFIG).read(), calls), (mine, []))
+
+    def test_rex_api_says_when_remote_control_is_off(self):
+        s, out = su.Setup(yes=True), io.StringIO()
+        with mock.patch.object(su.rex, "ping", return_value={"rex_version": "1.0.1", "api_revision": su.rex.API}), \
+                mock.patch.object(su.rex, "remote_control", return_value=False), contextlib.redirect_stdout(out):
+            self.assertTrue(s.rex_api())
+        self.assertIn("Remote Control is off", out.getvalue())
+        self.assertEqual(len(s.todo), 1)
 
     def test_a_linked_herdr_config_is_not_replaced(self):
         os.makedirs(os.path.dirname(su.HERDR_CONFIG))
