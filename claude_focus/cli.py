@@ -23,9 +23,12 @@ def print_queue(app):
     print(f"YOUR TO-DOS ({len(v['todo'])})")
     for i in v["todo"]:
         print(f"  {fmt_wait(i['waited_h']):>7}  {i['s'].get('name', '?'):<32} {i['needs']}")
-    print(f"PENDING ({len(v['pending'])})")
-    for i in v["pending"]:
-        print(f"  {fmt_when(i['wake']):>9}  {i['s'].get('name', '?'):<32} {i.get('why', '')}")
+    for title, deep in (("PENDING", False), ("DEEP SNOOZE", True)):
+        rows = [i for i in v["pending"] if bool(i.get("deep")) == deep]
+        if rows or not deep:
+            print(f"{title} ({len(rows)})")
+        for i in rows:
+            print(f"  {fmt_when(i['back'] if deep else i['wake']):>9}  {i['s'].get('name', '?'):<32} {i.get('why', '')}")
     print(f"FREE ({len(v['free'])})")
     for i in v["free"]:
         print(f"  {i['s'].get('name', '?'):<32} {i.get('why', '')}")

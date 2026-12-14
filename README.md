@@ -217,7 +217,8 @@ The sections, top to bottom:
 - YOUR TO-DOS: the session waits for something external and left you a
   task meanwhile (send a draft, sign, pay). Oldest first.
 - PENDING: the session waits for a time or a check, or you snoozed it.
-  Next wake-up first.
+  Next wake-up first. A wait or snooze that ends more than a week from now
+  is in deep snooze: one dim line stands for it (see "Deep snooze").
 - WORKING: the session is busy, or its background shells still run and it
   only waits for them: when they end, it continues by itself. The scorer
   reads such a turn too, and it moves to NEED YOU when it asks you for
@@ -309,7 +310,8 @@ screen has the keys, its title bar is green (in a theme, the theme's color).
 | v | The next view: All, Work, Personal (see "Work and personal") |
 | w | The selected session is work, personal, or again what the model chose; your choice holds for its folder too (see "Work and personal") |
 | Esc | Select the top of the queue again |
-| s | Snooze the selected session: 1 h, 3 h, tomorrow 09:00, Monday 09:00, or a time you type |
+| s | Snooze the selected session: 1 h, 3 h, tomorrow 09:00, Monday 09:00, in a week, in a month (both 09:00), or a time you type (`16:30`, `+2h`, `+1d`, `+2w`, `2027-01-04 09:00`) |
+| l | Show the sessions in deep snooze under their own title, or hide them again (see "Deep snooze"; in the key bar only when there are some) |
 | u | Unwait: end a snooze, a pending wait or a "done" mark |
 | p | Set a manual priority (0 = back to automatic) |
 | d | Done: nothing is needed now; the session comes back when it changes. On a to-do: your part is done |
@@ -352,6 +354,25 @@ folder too, so later sessions there need no sorting. In the All view a
 personal session has the tag `personal`; a session you sorted has `✎` in
 every view. A session that is not sorted yet (a new one, or with
 `"realm_model": ""`) is in every view.
+
+### Deep snooze
+
+A wait that ends more than a week from now (a session's own
+`claude-focus pending --until`, or your snooze for a week or a month) does
+not fill PENDING. It is in deep snooze, and one dim line under PENDING
+stands for all of them:
+
+```
+  ┄ 2 in deep snooze: the first back: audit, 04 Jan 09:00 · l shows them
+```
+
+`l` shows them under DEEP SNOOZE, the soonest back first, each with the time
+it is back for sure; `l` again hides them. In its last week a wait is in
+PENDING again, and a check (`--check`) still runs all along: when it
+succeeds, the session wakes at once. A find (`/`) and a session named in
+`claude-focus go | done | snooze <session>` reach them too. The limit is
+`deep_after_days` (7; `0` turns deep snooze off). A wait without a deadline
+is never in deep snooze.
 
 ## Scoring
 
@@ -1084,6 +1105,7 @@ focus screen opens again.
 | `project_roots` | `~/Projects`, `~/code`, `~/src`, ... | Folders whose subfolders the folder list offers too |
 | `wake_check_output` | `false` | Put a check's output into the wake-up message |
 | `claude_md_notice` | `true` | Tell a running session, with its next prompt, that `~/.claude/CLAUDE.md` changed |
+| `deep_after_days` | `7` | A wait or snooze that ends further away than this many days is in deep snooze: out of PENDING until its last days (key `l` shows it; `0` = off; see "Deep snooze") |
 | `sleep_after_min` | `0` | End a PENDING or FREE session that has been idle this many minutes, and resume it when needed (`0` = off; see "Sleeping sessions") |
 | `sleep_sections` | `["pending", "free"]` | The sections whose sessions may fall asleep |
 | `sleep_wake_on_visit` | `true` | Going to an asleep session's pane resumes it there |

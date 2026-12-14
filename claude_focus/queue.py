@@ -234,12 +234,15 @@ def classify(sessions, state, now, cfg):
                     item["waited_h"] = max(item["waited_h"], (now_ms - asked) / 3.6e6)
                 out["todo"].append(item)
                 continue
+            item["back"] = p.get("until")
             if needs and snoozed:  # back at the snooze time, or when the wait wakes it
                 item["wake"] = min(item["wake"], until)
                 item["why"] = e.get("snooze_note") or lang.text("snoozed", cfg)
+                item["back"] = min(item["back"] or until, until)
             elif later:  # back at its time, or when the wait wakes it
                 item["wake"] = min(item["wake"], later)
                 item["task_later"] = (later, needs)
+                item["back"] = min(item["back"] or later, later)
             out["pending"].append(item)
             continue
         # The user's own answer (done, snooze) wins over an undelivered wake-up:
@@ -251,7 +254,7 @@ def classify(sessions, state, now, cfg):
             continue
         until = e.get("snooze_until")
         if until and e.get("snooze_stamp") == stamp and now_ms < until:
-            item["wake"] = until
+            item["wake"] = item["back"] = until
             item["why"] = e.get("snooze_note") or lang.text("snoozed", cfg)
             out["pending"].append(item)
             continue
@@ -285,7 +288,7 @@ def classify(sessions, state, now, cfg):
         if sc and s["status"] != "waiting":
             pu = parse_local(sc.get("pending_until"))
             if pu and pu > now:
-                item["wake"] = pu.timestamp() * 1000
+                item["wake"] = item["back"] = pu.timestamp() * 1000
                 item["why"] = sc.get("ask") or lang.text("waits_until_then", cfg)
                 out["pending"].append(item)
                 continue
@@ -309,8 +312,26 @@ def classify(sessions, state, now, cfg):
         out["need"].append(item)
     out["need"].sort(key=lambda i: (-i["eff"], -i["waited_h"]))
     out["todo"].sort(key=lambda i: (not overdue(i, now_ms), -i["waited_h"]))  # costly questions first
-    out["pending"].sort(key=lambda i: i["wake"])
+    for i in out["pending"]:
+        i["deep"] = deep(i, now_ms, cfg)
+    # Deep snooze last, by when it comes back; the list shows it on l (App.in_view).
+    out["pending"].sort(key=lambda i: (i["deep"], i["back"] if i["deep"] else i["wake"]))
     return out
+
+
+DAY_MS = 864e5
+
+
+def deep(item, now_ms, cfg):
+    """A PENDING row in deep snooze: it comes back for sure (item "back": the
+    wait's deadline, the snooze's end, a task for later's time) more than
+    "deep_after_days" from now (0: never). The list shows it only on l, so
+    a wait of weeks does not fill PENDING ("I want to deep snooze long-term
+    sessions, so they don't show up in pending at all", 2026-12-14). In its
+    last days it is in PENDING again, and a check still wakes it at once.
+    A wait without a deadline, or a wake-up sent again, is never deep."""
+    days = cfg.get("deep_after_days") or 0
+    return bool(days and item.get("back") and item["back"] - now_ms > days * DAY_MS)
 
 
 # --- snooze presets --------------------------------------------------------
@@ -320,21 +341,32 @@ def snooze_presets(now):
     days_to_monday = (7 - now.weekday()) % 7 or 7
     monday9 = (now + dt.timedelta(days=days_to_monday)).replace(
         hour=9, minute=0, second=0, microsecond=0)
+    nine = dict(hour=9, minute=0, second=0, microsecond=0)
     return [
         ("1", "1 hour", now + dt.timedelta(hours=1)),
         ("2", "3 hours", now + dt.timedelta(hours=3)),
         ("3", "tomorrow 09:00", tomorrow9),
         ("4", "Monday 09:00", monday9),
+        ("5", "in a week", (now + dt.timedelta(days=7)).replace(**nine)),
+        ("6", "in a month", next_month(now).replace(**nine)),
     ]
 
 
+def next_month(now):
+    """The same day next month; the month's last day when it has no such day
+    (31 January: 28 or 29 February)."""
+    y, m = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    last = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)).day
+    return now.replace(year=y, month=m, day=min(now.day, last))
+
+
 def parse_when(text, now):
-    """'HH:MM' (today, or tomorrow if past), 'YYYY-MM-DD HH:MM', '+2h', '+30m', '+1d'."""
+    """'HH:MM' (today, or tomorrow if past), 'YYYY-MM-DD HH:MM', '+2h', '+30m', '+1d', '+2w'."""
     t = text.strip().lower()
     try:
-        if t.startswith("+") and t[-1] in "mhd":
+        if t.startswith("+") and t[-1] in "mhdw":
             n = float(t[1:-1])
-            unit = {"m": "minutes", "h": "hours", "d": "days"}[t[-1]]
+            unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[t[-1]]
             return now + dt.timedelta(**{unit: n})
         if len(t) <= 5 and ":" in t:
             h, m = (int(x) for x in t.split(":"))

@@ -84,6 +84,8 @@ SETTINGS = [
     ("auto_update", bool, "install a new version by itself: at night or after logon, never while a session works"),
     ("claude_md_notice", bool, "tell a session when ~/.claude/CLAUDE.md changed"),
     ("wake_check_output", bool, "put a check's output into its wake-up message"),
+    ("deep_after_days", [7, 3, 14, 30, 0], "a wait or snooze further away than this leaves PENDING for deep "
+                                          "snooze (key l shows it; 0 = never)"),
     ("sleep_after_min", [0, 10, 30, 60], "end a PENDING or FREE session after this many idle minutes to free "
                                          "memory, and resume it when it is needed (0 = off)"),
     ("new_session_command", str, "what a new session from a free terminal runs"),
@@ -255,6 +257,7 @@ class App:
         self.score_failed = {}    # state key -> time of its last failed score (SCORE_RETRY_S)
         self.realm_tried = {}     # state key -> when the model last sorted it (realm.RETRY_S)
         self.sorting = False      # a realm.classify call runs (one at a time)
+        self.show_deep = False    # l: the list shows the rows in deep snooze (queue.deep)
         self.probing = False      # scorer.probe runs (no session to score after an outage)
         self.checking = set()     # session ids whose pending check runs now
         self.sem = asyncio.Semaphore(self.cfg["scorer_parallel"])
@@ -1741,21 +1744,28 @@ class App:
         text = self._row_parts(sec, item, path_col=True)[4]
         return item["s"].get("name") or "", self._path(sec, item), text
 
-    def in_view(self):
+    def in_view(self, deep=False):
         """The queue in the chosen view (config "view", key v): all sessions,
         or only the work or the personal ones; one not sorted yet is in every
-        view (realm.shows). Free terminals are in every view."""
+        view (realm.shows). Free terminals are in every view. The rows in deep
+        snooze (queue.deep) only while l shows them, or with deep=True."""
         v, view = self.view or {}, self.cfg.get("view")
-        if view not in realm.REALMS:
+        if view in realm.REALMS:
+            v = dict(v, **{sec: [i for i in v.get(sec) or [] if sec == "terminals" or realm.shows(i.get("realm"), view)]
+                           for sec, _ in SECTIONS})
+        if deep or self.show_deep or not any(i.get("deep") for i in v.get("pending") or []):
             return v
-        return dict(v, **{sec: [i for i in v.get(sec) or [] if sec == "terminals" or realm.shows(i.get("realm"), view)]
-                          for sec, _ in SECTIONS})
+        return dict(v, pending=[i for i in v["pending"] if not i.get("deep")])
+
+    def deep_rows(self):
+        """The rows of the chosen view in deep snooze, the soonest back first."""
+        return [i for i in self.in_view(deep=True).get("pending") or [] if i.get("deep")]
 
     def shown(self):
         """The view as the list shows it: the chosen view (in_view), and with
         a find (/) only the rows whose name, folder or text has what the user
         typed, ignoring case."""
-        v, query = self.in_view(), self.finding()
+        v, query = self.in_view(deep=bool(self.finding())), self.finding()  # a find also searches deep snooze
         if not query:
             return v
         return dict(v, **{sec: [i for i in v.get(sec) or []
@@ -1804,6 +1814,8 @@ class App:
         if item is not None:
             self.view["hidden"] = [i for i in hidden if i is not item]
             self.view.setdefault("free", []).append(item)
+        if any(i["s"] is hits[0] and i.get("deep") for i in (self.view or {}).get("pending") or []):
+            self.show_deep = True  # its row in the list, under DEEP SNOOZE
         self.sel = hits[0]["key"]
         return None
 
@@ -2179,6 +2191,30 @@ class App:
         self.flash(f"View: {realm.LABEL[view]} ({n} sessions). v: the next view.")
         store.log(f"view {view}")
 
+    def toggle_deep(self):
+        """l: show the rows in deep snooze under DEEP SNOOZE, or hide them again."""
+        days, n = self.cfg.get("deep_after_days") or 0, len(self.deep_rows())
+        if not self.show_deep and not n:
+            self.flash(f"Nothing in deep snooze: no wait or snooze ends more than {days} days from now."
+                       if days else "Deep snooze is off (setting deep_after_days, i).")
+            return
+        self.show_deep = not self.show_deep
+        if self.show_deep:
+            self.flash(f"Deep snooze: {n} session{'s' if n != 1 else ''} back more than {days} days from now. "
+                       "l hides them.")
+        else:
+            self.flash("Deep snooze hidden again. l shows it.")
+            if any(i["s"]["key"] == self.sel and i.get("deep") for i in (self.view or {}).get("pending") or []):
+                self.sel = None
+
+    def _deep_line(self, rows, w):
+        """The one dim line for the hidden rows in deep snooze, under PENDING."""
+        first, n = rows[0], len(rows)
+        name = first["s"].get("name") or "?"
+        what = (f"{name} until {fmt_when(first['back'])}" if n == 1
+                else f"the first back: {name}, {fmt_when(first['back'])}")
+        return f"  {fg(self.pal['faint'])}┄ {n} in deep snooze: {what} · l shows {'it' if n == 1 else 'them'}{R}"
+
     def set_realm(self, item):
         """w: the selected session is work, then personal, then the model's
         choice again (realm.next_choice). The choice holds for its folder too."""
@@ -2360,6 +2396,8 @@ class App:
                 self.mode, self.set_edit = "settings", False
             elif key == "v":
                 self.next_view()
+            elif key == "l":
+                self.toggle_deep()
             elif key == "w" and item and sec != "terminals":
                 self.set_realm(item)
             elif sec == "terminals" and key in ("s", "p", "d", "u", "r", "x", "w"):
@@ -2453,7 +2491,7 @@ class App:
                     if when and when > dt.datetime.now():
                         self.snooze(when, lang.text("snoozed_until", self.cfg, when=self.buf))
                     else:
-                        self.flash("Use HH:MM, +2h, +30m, +1d or YYYY-MM-DD HH:MM.")
+                        self.flash("Use HH:MM, +2h, +30m, +1d, +2w or YYYY-MM-DD HH:MM.")
                 self.mode = "main"
             elif key in ("\x7f", "\b"):
                 self.buf = self.buf[:-1]
@@ -2599,8 +2637,9 @@ class App:
                                    f"(wakes {fmt_when(item['wake'])}){R}"
         elif sec == "pending":
             p, e = item.get("pending"), item["e"]
-            left = item["wake"] - now_ms
-            lead = f"{fg(acc)}{fmt_when(item['wake'])}{R}"
+            at = item["back"] if item.get("deep") else item["wake"]  # deep snooze: when it is back for sure
+            left = at - now_ms
+            lead = f"{fg(acc)}{fmt_when(at)}{R}"
             age = f"in {fmt_wait(left / 3.6e6)}" if left > 60000 else "now"
             snoozed = e.get("snooze_stamp") == s["statusSince"] and (e.get("snooze_until") or 0) > now_ms
             kind = ("snoozed" if snoozed else "re-send" if item.get("woke_failed") else "check" if p and p.get("check")
@@ -2938,15 +2977,26 @@ class App:
         elif not v.get("need") and not v.get("todo"):
             list_lines += [f"  {fg(P['terminals'])}{B}✓ Nothing needs you now.{R}"]
         for key, title in SECTIONS if self.mode not in ("folders", "start", "settings") else ():
-            if not v.get(key):
-                continue
-            if list_lines:
-                list_lines.append("")
-            list_lines.append(self.section_title(key, title, len(v[key]), inner))
-            for i in v[key]:
-                if i is item:
-                    sel_line = len(list_lines)
-                list_lines.append(self.row(key, i, inner, selected=i is item))
+            groups = [(title, v.get(key) or [])]
+            if key == "pending":  # deep snooze last (queue.classify), under its own title
+                groups = [(title, [i for i in groups[0][1] if not i.get("deep")]),
+                          ("DEEP SNOOZE", [i for i in groups[0][1] if i.get("deep")])]
+            for head, items in groups:
+                if not items:
+                    continue
+                if list_lines:
+                    list_lines.append("")
+                list_lines.append(self.section_title(key, head, len(items), inner))
+                for i in items:
+                    if i is item:
+                        sel_line = len(list_lines)
+                    list_lines.append(self.row(key, i, inner, selected=i is item))
+            if key == "pending" and not self.show_deep and not self.finding():
+                deep = self.deep_rows()
+                if deep:
+                    if list_lines and not groups[0][1]:
+                        list_lines.append("")
+                    list_lines.append(self._deep_line(deep, inner))
         start = 0
         if len(list_lines) > room and sel_line is not None and sel_line >= room - 1:
             start = min(sel_line - room + 2, len(list_lines) - room)
@@ -3007,7 +3057,7 @@ class App:
             return (f"  {fg(P['pending'])}{B}Snooze until{R}   " + self._sep().join(
                 opts + [self._key("t", "type a time"), self._key("esc", "cancel")]))
         if self.mode == "snooze_time":
-            return (f"  {fg(P['pending'])}{B}Snooze until{R} {fg(P['dim'])}(HH:MM, +2h, +1d, "
+            return (f"  {fg(P['pending'])}{B}Snooze until{R} {fg(P['dim'])}(HH:MM, +2h, +1d, +2w, "
                     f"YYYY-MM-DD HH:MM){R}  {fg(P['text'])}{self.buf}█{R}")
         if self.mode == "priority":
             return f"  {fg(P['need'])}{B}Priority{R} {fg(P['dim'])}1-100 (0 = automatic){R}  {fg(P['text'])}{self.buf}█{R}"
@@ -3042,6 +3092,7 @@ class App:
         keys = [("⏎", "go"), ("↑↓", "select"), ("esc", "top"), ("/", "find"),
                 ("v", f"view: {realm.LABEL.get(self.cfg.get('view'), 'All')}"), ("w", "work/personal"),
                 ("n", "new session"), ("s", "snooze"),
+                *([("l", "hide deep" if self.show_deep else "deep")] if self.deep_rows() else []),  # a narrow bar keeps the last word
                 ("u", "unwait"), ("p", "priority"), ("d", "done"), ("x", "close"), ("z", "sleep/wake"),
                 ("r", "rescore"), ("t", "theme"), ("i", "settings"), ("q", "quit")]
         if self.update_v:

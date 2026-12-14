@@ -13,7 +13,10 @@ ignores the fields it does not know. Times are Unix ms; text has no colors.
     {"version": 1, "at": ms, "engine": {"pid", "mode", "terminal"},
      "counts": {section: n}, "top": session or null,
      "sections": {"need": [row], "todo": [row], "pending": [row],
-                  "working": [row], "free": [row]}}
+                  "deep": [row], "working": [row], "free": [row]}}
+
+"deep" holds the waits in deep snooze (queue.deep): they come back more than
+"deep_after_days" from now, so a view shows them only on request.
 
 "top" is the session that `claude-focus go` goes to. Every row has:
 
@@ -29,7 +32,8 @@ ignores the fields it does not know. Times are Unix ms; text has no colors.
 and, where they apply: priority, base, waiting_since, reason, deadline,
 effort_min, dialog, scored, wake_up {reason, why_not} (NEED YOU); question
 {id, more, default, costly_after, overdue}, waits_for, wake (YOUR TO-DOS);
-wake, task_later {at, task} (PENDING); duplicate, snoozed_times.
+wake, task_later {at, task} (PENDING); back, as wake, when it is back for
+sure (deep snooze); duplicate, snoozed_times.
 """
 import json
 import os
@@ -39,7 +43,7 @@ from . import desktop, queue as q, store, system
 
 VERSION = 1
 FILE = os.path.join(store.DIR, "queue.json")
-SECTIONS = ("need", "todo", "pending", "working", "free")
+SECTIONS = ("need", "todo", "pending", "deep", "working", "free")
 HEARTBEAT = 30   # seconds: the file is written at least this often while the engine runs
 STALE = 120      # seconds: an older file is of an engine that stopped
 
@@ -76,13 +80,15 @@ def row(sec, item, host, now_ms, named=None):
                  overdue=q.overdue(item, now_ms))
         if item.get("pending") or not a:
             _put(out, waits_for=item.get("why"), wake=int(item["wake"]) if item.get("wake") else None)
-    elif sec == "pending":
+    elif sec in ("pending", "deep"):
         p = item.get("pending")
         snoozed = e.get("snooze_stamp") == s["statusSince"] and (e.get("snooze_until") or 0) > now_ms
         out.update(kind="snoozed" if snoozed else "check" if p and p.get("check") else "wait" if p else "later",
                    text=item.get("why") or "", wake=int(item["wake"]))
         if item.get("task_later"):
             out["task_later"] = {"at": item["task_later"][0], "task": item["task_later"][1]}
+        if sec == "deep":
+            out["back"] = int(item["back"])
     elif sec == "working":
         out["kind"] = "scoring" if item.get("scoring") else "shells" if s["status"] == "shell" else "busy"
     else:  # free
@@ -98,6 +104,8 @@ def build(view, host_of, engine, now_ms=None, named=None):
     host_of(session) -> (where it runs, Desktop's id or None); engine: what
     runs the queue; named: Desktop's titles, read here when a row runs there."""
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    pend = (view or {}).get("pending") or []  # deep snooze (queue.deep) in its own section
+    view = dict(view or {}, pending=[i for i in pend if not i.get("deep")], deep=[i for i in pend if i.get("deep")])
     hosts = {sec: [(i, host_of(i["s"])) for i in (view or {}).get(sec) or []] for sec in SECTIONS}
     if named is None and any(desk for rows in hosts.values() for _, (_, desk) in rows):
         named = desktop.titles()

@@ -81,7 +81,7 @@ class BuildTest(unittest.TestCase):
     def test_the_head(self):
         d = self.doc
         self.assertEqual((d["version"], d["at"], d["engine"]), (1, NOW_MS, ENGINE))
-        self.assertEqual(d["counts"], {"need": 3, "todo": 2, "pending": 2, "working": 2, "free": 2})
+        self.assertEqual(d["counts"], {"need": 3, "todo": 2, "pending": 2, "deep": 0, "working": 2, "free": 2})
         self.assertEqual(d["top"], "decide")  # where `claude-focus go` goes
         self.assertEqual([r["session"] for r in d["sections"]["need"]], ["decide", "woke", "dialog"])
         json.dumps(d)  # plain values only
