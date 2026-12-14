@@ -514,7 +514,7 @@ class Bridge:
     async def pane_info(self):
         """(pane id, where, profile, folder, program) for every pane of the last
         refresh(), in Rex's order. `where` is session:tab, plus .n when the
-        tab has more panes ("Orbico:2.1"). Rex has no profiles (None)."""
+        tab has more panes ("work:2.1"). Rex has no profiles (None)."""
         per_tab, out = {}, []
         for r in self.panes.values():
             per_tab.setdefault(r["window_id"], []).append(r["pane_id"])

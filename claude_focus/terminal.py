@@ -130,8 +130,11 @@ def detect(cfg=None, current=None):
     if os.environ.get("ITERM_SESSION_ID"):
         return ITERM
     from . import herdr, rex
+    # The order breaks a tie: iTerm2 before Rex, whose server runs on after its app has quit
+    # (2026-12-14: Rex's server ran without its app, all 14 sessions in iTerm2). With no session
+    # yet (after a logon) the service took Rex, and typed no wake-up until it moved (TERMINAL_CHECK).
     up = [kind for kind, runs in ((HERDR, herdr.ping(herdr.socket_path(cfg)) is not None),
-                                  (REX, rex.ping(cfg) is not None), (ITERM, iterm_running())) if runs]
+                                  (ITERM, iterm_running()), (REX, rex.ping(cfg) is not None)) if runs]
     if len(up) > 1:
         from . import sessions as sessions_mod
         n = where_sessions_run([s["pid"] for s in sessions_mod.list_sessions() or []])
@@ -139,7 +142,7 @@ def detect(cfg=None, current=None):
         best = [kind for kind in up if n.get(kind, 0) == most]
         if len(best) > 1 and current in best:
             return current  # a tie (0 and 0 too) never moves the service
-        return best[0]      # on a tie without one: herdr, then Rex, then iTerm2
+        return best[0]      # on a tie without one: herdr, then iTerm2, then Rex
     if up:
         return up[0]
     from . import desktop

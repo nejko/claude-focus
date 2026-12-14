@@ -76,6 +76,12 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(self.detect(env(), herdr_up=False, rex_up=True, counts={"rex": 0, "iterm": 2}), "iterm")
         self.assertEqual(self.detect(env(), herdr_up=False, rex_up=True, counts={"rex": 2, "iterm": 2},
                                      current="iterm"), "iterm")
+        self.assertEqual(self.detect(env(), herdr_up=False, rex_up=True, counts={"rex": 2, "iterm": 2},
+                                     current="rex"), "rex")  # a tie never moves the service
+
+    def test_a_tie_without_a_service_takes_iterm_before_rex(self):
+        # After a logon no session runs yet, and Rex's server runs without its app.
+        self.assertEqual(self.detect(env(), herdr_up=False, rex_up=True, counts={"rex": 0, "iterm": 0}), "iterm")
 
     def test_the_service_follows_the_sessions(self):
         self.assertEqual(self.detect(env(), counts={"herdr": 1, "iterm": 4}), "iterm")

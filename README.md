@@ -910,8 +910,9 @@ in them, so `restore` and `reboot` only say so.
   Rex's sidebar.
 
 **While iTerm2 is still open** with more Claude sessions than Rex, the
-background service picks iTerm2. Set `"terminal": "rex"` in
-`~/.claude-focus/config.json` to keep it on Rex.
+background service picks iTerm2, and so it does on a tie (no session runs
+yet, after a logon): Rex's server runs on after its app has quit. Set
+`"terminal": "rex"` in `~/.claude-focus/config.json` to keep it on Rex.
 
 ## Claude Desktop
 
@@ -1143,6 +1144,7 @@ focus screen opens again.
 | `terminal` | `"auto"` | `"auto"`, `"iterm"`, `"herdr"` or `"desktop"` (see "Which terminal" and "Claude Desktop") |
 | `theme` | `"default"` | The focus screen's look, one of the themes in "Themes" (keys `t` and `T`) |
 | `zoom` | `true` | Maximize (in herdr: zoom) the pane on Enter |
+| `only_reachable` | `false` | List only the sessions Enter can go to (key `a`); the others keep their to-dos and waits, and are not scored. Setup turns it on for Rex |
 | `return_after_answer` | `true` | Come back after you answer a question |
 | `new_session_command` | `"claude"` | What a new session in a free terminal runs, after `cd <folder> &&` |
 | `project_roots` | `~/Projects`, `~/code`, `~/src`, ... | Folders whose subfolders the folder list offers too |
@@ -1160,6 +1162,9 @@ focus screen opens again.
 | `herdr_socket` | `""` | herdr's API socket (`""`: `$HERDR_SOCKET_PATH`, else `~/.config/herdr/herdr.sock`) |
 | `herdr_sidebar` | `true` | Put each session's place in the queue into herdr's pane metadata |
 | `herdr_key_go`, `herdr_key_focus_window` | `"prefix+a"`, `"prefix+f"` | The herdr keys that setup adds |
+| `rex_command` | `""` | Rex's command line (`""`: `rex` on PATH, else the one inside the Rex app) |
+| `rex_server` | `""` | The Rex server, as for `rex -S` (`""`: `$REX_SERVER`, else the local server) |
+| `rex_key_go`, `rex_key_focus_window` | `"ctrl+alt+n"`, `"ctrl+alt+f"` | The Rex keys that setup adds to `init.lua` |
 
 ## Files
 
